@@ -126,6 +126,50 @@ export function LockIcon(props: IconProps) {
   );
 }
 
+export function FullscreenIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+    </Icon>
+  );
+}
+
+export function FullscreenExitIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+    </Icon>
+  );
+}
+
+export function SoundOnIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 9v6h4l5 4V5L8 9H4Z" />
+      <path d="M16.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M19 6a8.5 8.5 0 0 1 0 12" />
+    </Icon>
+  );
+}
+
+export function SoundOffIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 9v6h4l5 4V5L8 9H4Z" />
+      <path d="m17 9 5 6M22 9l-5 6" />
+    </Icon>
+  );
+}
+
+export function GunIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M3 8h15l2 3v2h-6l-1 2v4h-3v-4l-2-2H3V8Z" />
+      <path d="M8 13h3" />
+    </Icon>
+  );
+}
+
 export function StarIcon(props: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>

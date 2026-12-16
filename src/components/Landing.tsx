@@ -10,7 +10,9 @@ import {
   normalizeRoomCode,
 } from '../shared/game.js';
 import { requestCompassPermission } from '../hooks/useCompass';
+import { enterFullscreen } from '../lib/fullscreen';
 import { generateRoomCode, getTabId, readPreference, writePreference } from '../lib/session';
+import { unlockAudio } from '../lib/sound';
 import type { GameMode, Session } from '../types';
 import { LockIcon, RefreshIcon, ReticleIcon } from './Icons';
 
@@ -40,6 +42,9 @@ export function Landing({ onStart }: LandingProps) {
 
   const start = async (mode: GameMode) => {
     setError('');
+    // Ask for full screen and sound while this tap still counts as a user action.
+    unlockAudio();
+    void enterFullscreen();
     const cleanName =
       name
         .replace(/\s+/g, ' ')

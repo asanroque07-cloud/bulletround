@@ -20,6 +20,8 @@ export const HP_MAX = 100;
 export const RESPAWN_MS = 3000;
 export const GPS_TOLERANCE_M = 10;
 export const FOV_DEG = 68;
+export const PICKUP_RANGE_M = 20;
+export const DROP_TTL_MS = 60000;
 
 /** @type {readonly Blaster[]} */
 export const BLASTERS = Object.freeze([

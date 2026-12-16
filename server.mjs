@@ -5,8 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  DROP_TTL_MS,
   GPS_TOLERANCE_M,
   HP_MAX,
+  PICKUP_RANGE_M,
   RESPAWN_MS,
   getBlaster,
   haversineMeters,
@@ -46,6 +48,19 @@ const MIME = {
  * rooms: Map<roomCode, Map<playerId, Player>>
  */
 const rooms = new Map();
+/** Dropped guns per room: roomCode -> Map<dropId, Drop>. Also memory only. */
+const roomDrops = new Map();
+const MAX_DROPS_PER_ROOM = 12;
+
+function publicDrop(drop) {
+  return {
+    id: drop.id,
+    blaster: drop.blaster,
+    lat: drop.lat,
+    lng: drop.lng,
+    expiresAt: drop.expiresAt,
+  };
+}
 
 function publicPlayer(p) {
   return {
@@ -89,6 +104,62 @@ function getPlayer(ws) {
   return player;
 }
 
+function getRoomDrops(roomCode) {
+  let drops = roomDrops.get(roomCode);
+  if (!drops) {
+    drops = new Map();
+    roomDrops.set(roomCode, drops);
+  }
+  return drops;
+}
+
+function clearRoomDrops(roomCode) {
+  const drops = roomDrops.get(roomCode);
+  if (!drops) return;
+  for (const drop of drops.values()) clearTimeout(drop.timer);
+  drops.clear();
+  roomDrops.delete(roomCode);
+}
+
+function removeDrop(roomCode, dropId, reason) {
+  const drops = roomDrops.get(roomCode);
+  const drop = drops?.get(dropId);
+  if (!drop) return null;
+  clearTimeout(drop.timer);
+  drops.delete(dropId);
+  if (drops.size === 0) roomDrops.delete(roomCode);
+  broadcast(roomCode, { type: 'drop-removed', dropId, reason });
+  return drop;
+}
+
+function createDrop(roomCode, blaster, lat, lng) {
+  const drops = getRoomDrops(roomCode);
+  const now = Date.now();
+  // Keep the field clean: remove the oldest drop when the room is full.
+  while (drops.size >= MAX_DROPS_PER_ROOM) {
+    let oldest = null;
+    for (const drop of drops.values()) {
+      if (!oldest || drop.expiresAt < oldest.expiresAt) oldest = drop;
+    }
+    if (!oldest) break;
+    clearTimeout(oldest.timer);
+    drops.delete(oldest.id);
+    broadcast(roomCode, { type: 'drop-removed', dropId: oldest.id, reason: 'expired' });
+  }
+  const drop = {
+    id: `d-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    blaster,
+    lat,
+    lng,
+    expiresAt: now + DROP_TTL_MS,
+    timer: null,
+  };
+  drop.timer = setTimeout(() => removeDrop(roomCode, drop.id, 'expired'), DROP_TTL_MS);
+  drops.set(drop.id, drop);
+  broadcast(roomCode, { type: 'drop-created', drop: publicDrop(drop) });
+  return drop;
+}
+
 function leaveRoom(ws) {
   if (ws.replaced) return;
   const player = getPlayer(ws);
@@ -100,7 +171,10 @@ function leaveRoom(ws) {
   ws.roomCode = null;
   ws.playerId = null;
   broadcast(roomCode, { type: 'player-left', id: player.id });
-  if (room.size === 0) rooms.delete(roomCode);
+  if (room.size === 0) {
+    rooms.delete(roomCode);
+    clearRoomDrops(roomCode);
+  }
 }
 
 function handleJoin(ws, msg) {
@@ -165,6 +239,9 @@ function handleJoin(ws, msg) {
     room: roomCode,
     you: publicPlayer(player),
     players: [...room.values()].filter((p) => p.id !== id).map(publicPlayer),
+    drops: [...(roomDrops.get(roomCode)?.values() ?? [])]
+      .filter((drop) => drop.expiresAt > Date.now())
+      .map(publicDrop),
   });
   broadcast(roomCode, { type: 'player-joined', player: publicPlayer(player) }, id);
 }
@@ -234,6 +311,8 @@ function handleShoot(ws, msg) {
   if (down) {
     target.alive = false;
     shooter.score += 1;
+    // The downed player's blaster falls where they are.
+    createDrop(roomCode, target.blaster, target.lat, target.lng);
     respawnAt = now + RESPAWN_MS;
     target.respawnTimer = setTimeout(() => {
       const liveRoom = rooms.get(roomCode);
@@ -262,6 +341,38 @@ function handleShoot(ws, msg) {
     distanceM,
     at: now,
   });
+}
+
+function handlePickup(ws, msg) {
+  const roomCode = ws.roomCode;
+  const player = getPlayer(ws);
+  if (!player) return;
+  const dropId = typeof msg.dropId === 'string' ? msg.dropId.slice(0, 64) : '';
+  if (!dropId) return;
+
+  const deny = (reason, extra = {}) => {
+    send(ws, { type: 'pickup-miss', dropId, reason, ...extra });
+  };
+
+  if (!player.alive) return deny('you_down');
+  const drops = roomDrops.get(roomCode);
+  const drop = drops?.get(dropId);
+  if (!drop || drop.expiresAt <= Date.now()) return deny('no_drop');
+  if (!isValidLatLng(player.lat, player.lng)) return deny('no_location');
+
+  const distanceM = haversineMeters(
+    { lat: player.lat, lng: player.lng },
+    { lat: drop.lat, lng: drop.lng },
+  );
+  if (distanceM > PICKUP_RANGE_M) {
+    return deny('too_far', { distanceM, rangeM: PICKUP_RANGE_M });
+  }
+
+  clearTimeout(drop.timer);
+  drops.delete(dropId);
+  if (drops.size === 0) roomDrops.delete(roomCode);
+  player.blaster = drop.blaster;
+  broadcast(roomCode, { type: 'drop-picked', dropId, player: publicPlayer(player) });
 }
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
@@ -293,6 +404,8 @@ wss.on('connection', (ws) => {
       handleSwitch(ws, msg);
     } else if (msg.type === 'shoot') {
       handleShoot(ws, msg);
+    } else if (msg.type === 'pickup') {
+      handlePickup(ws, msg);
     }
   });
 

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import {
   BLASTERS,
+  DROP_TTL_MS,
   FOV_DEG,
   GPS_TOLERANCE_M,
   HP_MAX,
+  PICKUP_RANGE_M,
   RESPAWN_MS,
   angleDelta,
   bearingDegrees,
@@ -18,16 +20,34 @@ import { useCamera } from '../hooks/useCamera';
 import { useCompass } from '../hooks/useCompass';
 import { useGeolocation } from '../hooks/useGeolocation';
 import { copyText } from '../lib/clipboard';
-import type { ConnectionState, GeoPosition, PlayerState, ServerMessage, Session, Target } from '../types';
+import { enterFullscreen, exitFullscreen, isFullscreen, isFullscreenSupported } from '../lib/fullscreen';
+import {
+  isSoundMuted,
+  playDown,
+  playDry,
+  playHit,
+  playHurt,
+  playKill,
+  playPickup,
+  playShot,
+  setSoundMuted,
+  unlockAudio,
+} from '../lib/sound';
+import type { ConnectionState, Drop, GeoPosition, PlayerState, ServerMessage, Session, Target } from '../types';
 import {
   ArrowUpIcon,
   CloseIcon,
   CompassIcon,
   CrosshairIcon,
   ExitIcon,
+  FullscreenExitIcon,
+  FullscreenIcon,
+  GunIcon,
   PinIcon,
   ReticleIcon,
   ShareIcon,
+  SoundOffIcon,
+  SoundOnIcon,
   StarIcon,
 } from './Icons';
 
@@ -62,6 +82,7 @@ function initialBotStats(): BotStats {
 }
 
 const TOP_LANES = [40, 27, 53, 17];
+const DROP_LANES = [62, 68, 56, 65];
 const FEEDBACK_MS = 1350;
 
 type Sheet = 'blaster' | 'nearby' | null;
@@ -79,6 +100,22 @@ interface Toast {
   id: number;
   text: string;
   tone: ToastTone;
+}
+
+interface DropView {
+  id: string;
+  blaster: string;
+  distanceM: number | null;
+  bearing: number | null;
+  expiresAt: number;
+}
+
+interface SoloDrop {
+  id: string;
+  blaster: string;
+  bearing: number;
+  distanceM: number;
+  expiresAt: number;
 }
 
 function newShotId(): string {
@@ -113,6 +150,8 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     respawnAt: null,
   });
   const [botStats, setBotStats] = useState<BotStats>(initialBotStats);
+  const [drops, setDrops] = useState<Drop[]>([]);
+  const [soloDrops, setSoloDrops] = useState<SoloDrop[]>([]);
   const [spawnHeading, setSpawnHeading] = useState<number | null>(null);
   const [panOffset, setPanOffset] = useState(0);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -121,8 +160,14 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const [toast, setToast] = useState<Toast | null>(null);
   const [hurtKey, setHurtKey] = useState(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [shotFx, setShotFx] = useState(0);
+  const [hitPulse, setHitPulse] = useState(0);
+  const [muted, setMuted] = useState(() => isSoundMuted());
+  const [fullscreen, setFullscreen] = useState(() => isFullscreen());
+  const canFullscreen = isFullscreenSupported();
 
   const wsRef = useRef<WebSocket | null>(null);
+  const fireBtnRef = useRef<HTMLButtonElement | null>(null);
   const myPosRef = useRef<GeoPosition | null>(myPos);
   myPosRef.current = myPos;
   const blasterIdRef = useRef(blasterId);
@@ -132,6 +177,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const lastShotAtRef = useRef(0);
   const cooldownTimerRef = useRef<number | null>(null);
   const botTimersRef = useRef<Map<string, number>>(new Map());
+  const soloDropSeq = useRef(0);
   const feedbackSeq = useRef(0);
   const feedbackTimer = useRef<number | null>(null);
   const toastSeq = useRef(0);
@@ -164,10 +210,99 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
   }, []);
 
+  // Shake the camera view: small kick on each shot, bigger shake when hit.
+  const kickScene = useCallback(
+    (strong = false) => {
+      const frames: Keyframe[] = strong
+        ? [
+            { transform: 'translate(0, 0)' },
+            { transform: 'translate(-6px, 4px) rotate(-0.4deg)' },
+            { transform: 'translate(5px, -3px) rotate(0.35deg)' },
+            { transform: 'translate(-2px, 1px)' },
+            { transform: 'translate(0, 0)' },
+          ]
+        : [
+            { transform: 'translateY(0) scale(1)' },
+            { transform: 'translateY(4px) scale(1.015)' },
+            { transform: 'translateY(0) scale(1)' },
+          ];
+      const timing: KeyframeAnimationOptions = { duration: strong ? 340 : 150, easing: 'ease-out' };
+      for (const el of [sceneRef.current, videoRef.current]) {
+        if (el && typeof el.animate === 'function') {
+          try {
+            el.animate(frames, timing);
+          } catch {
+            /* older browser without element animation */
+          }
+        }
+      }
+    },
+    [videoRef],
+  );
+
+  const playFireFx = useCallback(
+    (blasterId: string) => {
+      playShot(blasterId);
+      setShotFx((value) => value + 1);
+      kickScene(false);
+      const btn = fireBtnRef.current;
+      if (btn && typeof btn.animate === 'function') {
+        try {
+          btn.animate(
+            [
+              { transform: 'scale(1)' },
+              { transform: 'scale(0.9)' },
+              { transform: 'scale(1.04)' },
+              { transform: 'scale(1)' },
+            ],
+            { duration: 150, easing: 'ease-out' },
+          );
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [kickScene],
+  );
+
+  const toggleSound = () => {
+    const next = !muted;
+    setMuted(next);
+    setSoundMuted(next);
+    if (!next) {
+      unlockAudio();
+      playPickup();
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (isFullscreen()) {
+      void exitFullscreen();
+    } else {
+      unlockAudio();
+      void enterFullscreen();
+    }
+  };
+
   const startCooldown = useCallback((ms: number) => {
     setCooling(true);
     if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
     cooldownTimerRef.current = window.setTimeout(() => setCooling(false), ms);
+  }, []);
+
+  const equipBlaster = useCallback((nextId: string) => {
+    const nextGun = getBlaster(nextId);
+    setBlasterId(nextId);
+    const elapsed = Date.now() - lastShotAtRef.current;
+    const remaining = lastShotAtRef.current > 0 ? Math.max(0, nextGun.fireMs - elapsed) : 0;
+    if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
+    cooldownTimerRef.current = null;
+    if (remaining > 0) {
+      setCooling(true);
+      cooldownTimerRef.current = window.setTimeout(() => setCooling(false), remaining);
+    } else {
+      setCooling(false);
+    }
   }, []);
 
   // Clear local timers when the arena closes.
@@ -180,6 +315,17 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       pendingRef.current.clear();
       botTimersRef.current.forEach((timer) => window.clearTimeout(timer));
       botTimersRef.current.clear();
+    };
+  }, []);
+
+  // Keep the full screen button in sync with the browser.
+  useEffect(() => {
+    const onChange = () => setFullscreen(isFullscreen());
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('webkitfullscreenchange', onChange);
     };
   }, []);
 
@@ -220,6 +366,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             score: msg.you.score,
             respawnAt: null,
           }));
+          setDrops(msg.drops ?? []);
           break;
         }
         case 'player-joined': {
@@ -289,6 +436,9 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             }));
             setHurtKey((key) => key + 1);
             setSheet(null);
+            kickScene(true);
+            if (down) playDown();
+            else playHurt();
             if (typeof navigator.vibrate === 'function') navigator.vibrate(down ? [90, 60, 140] : 70);
             showToast(
               down
@@ -299,14 +449,17 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             );
           } else if (msg.shooterId === playerId) {
             setMe((current) => ({ ...current, score: msg.score }));
+            setHitPulse((value) => value + 1);
             const shotGun = getBlaster(msg.shooterBlaster);
             if (msg.targetAlive) {
+              playHit();
               showFeedback(
                 'hit',
                 `HIT −${msg.damage}`,
                 `${msg.targetName} · ${formatDistance(msg.distanceM)} · ${shotGun.name}`,
               );
             } else {
+              playKill();
               showFeedback('kill', `DOWNED ${msg.targetName}`, `+1 point · ${formatDistance(msg.distanceM)}`);
             }
           } else {
@@ -336,6 +489,52 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             showFeedback('miss', 'TARGET IS DOWN', 'Wait for them to respawn');
           } else {
             showFeedback('miss', 'SHOT FAILED', 'The target is out of reach');
+          }
+          break;
+        }
+        case 'drop-created': {
+          setDrops((current) => [...current.filter((drop) => drop.id !== msg.drop.id), msg.drop]);
+          break;
+        }
+        case 'drop-picked': {
+          setDrops((current) => current.filter((drop) => drop.id !== msg.dropId));
+          const picked = msg.player;
+          const pickedGun = getBlaster(picked.blaster);
+          if (picked.id === playerId) {
+            equipBlaster(picked.blaster);
+            setSheet(null);
+            playPickup();
+            showToast(`Picked up ${pickedGun.name}`, 'success', 2000);
+          } else {
+            setPlayers((current) => {
+              if (current.some((player) => player.id === picked.id)) {
+                return current.map((player) => (player.id === picked.id ? picked : player));
+              }
+              return [...current, picked];
+            });
+            showToast(`${picked.name} picked up ${pickedGun.name}`, 'info', 2200);
+          }
+          break;
+        }
+        case 'drop-removed': {
+          setDrops((current) => current.filter((drop) => drop.id !== msg.dropId));
+          break;
+        }
+        case 'pickup-miss': {
+          if (msg.reason === 'too_far') {
+            showFeedback(
+              'miss',
+              'TOO FAR TO PICK UP',
+              `${formatDistance(msg.distanceM)} away · get within ${formatDistance(msg.rangeM)}`,
+            );
+          } else if (msg.reason === 'no_drop') {
+            showToast('That gun is already gone', 'info', 1800);
+          } else if (msg.reason === 'you_down') {
+            showToast('You are down — wait to respawn', 'danger');
+          } else if (msg.reason === 'no_location') {
+            showFeedback('miss', 'WAITING FOR GPS', 'Allow location to pick up guns');
+          } else {
+            showFeedback('miss', 'PICKUP FAILED', 'Try again in a moment');
           }
           break;
         }
@@ -400,6 +599,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         if (wsRef.current === nextSocket) wsRef.current = null;
         clearPending();
         setPlayers([]);
+        setDrops([]);
         setConn('reconnecting');
         retryTimer = window.setTimeout(
           () => {
@@ -434,8 +634,9 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       }
       if (wsRef.current === socket) wsRef.current = null;
       setPlayers([]);
+      setDrops([]);
     };
-  }, [isMulti, session.room, session.id, session.name, showFeedback, showToast]);
+  }, [isMulti, session.room, session.id, session.name, showFeedback, showToast, equipBlaster, kickScene]);
 
   // Share live position with the room.
   useEffect(() => {
@@ -463,6 +664,14 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     const timer = window.setInterval(() => setNowTick(Date.now()), 150);
     return () => window.clearInterval(timer);
   }, [me.respawnAt]);
+
+  // Tick while dropped guns lie on the field so expired ones fade out.
+  useEffect(() => {
+    if (drops.length === 0 && soloDrops.length === 0) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [drops.length, soloDrops.length]);
 
   const targets = useMemo<Target[]>(() => {
     if (!isMulti) {
@@ -533,6 +742,45 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     laidOut.sort((a, b) => a.rel - b.rel);
     return laidOut;
   }, [targets, viewHeading]);
+
+  // Dropped guns on the field, nearest first. Practice drops use fixed bearings.
+  const dropViews = useMemo<DropView[]>(() => {
+    const items: DropView[] = isMulti
+      ? drops.map((drop) => {
+          let distanceM: number | null = null;
+          let bearing: number | null = null;
+          if (myPos) {
+            distanceM = haversineMeters(myPos, { lat: drop.lat, lng: drop.lng });
+            bearing = bearingDegrees(myPos, { lat: drop.lat, lng: drop.lng });
+          }
+          return { id: drop.id, blaster: drop.blaster, distanceM, bearing, expiresAt: drop.expiresAt };
+        })
+      : soloDrops.map((drop) => ({ ...drop }));
+    return items
+      .filter((drop) => drop.expiresAt > nowTick)
+      .sort((a, b) => (a.distanceM ?? Infinity) - (b.distanceM ?? Infinity));
+  }, [isMulti, drops, soloDrops, myPos, nowTick]);
+
+  // Put dropped guns in camera view below the player markers.
+  const dropMarkers = useMemo(() => {
+    const halfTan = Math.tan(((FOV_DEG / 2) * Math.PI) / 180);
+    const items: { drop: DropView; x: number }[] = [];
+    for (const drop of dropViews) {
+      if (drop.bearing === null) continue;
+      const rel = angleDelta(viewHeading, drop.bearing);
+      if (Math.abs(rel) > FOV_DEG / 2) continue;
+      const rawX = 50 + (Math.tan((rel * Math.PI) / 180) / halfTan) * 43;
+      items.push({ drop, x: Math.min(93, Math.max(7, rawX)) });
+    }
+    items.sort((a, b) => a.x - b.x);
+    const laneLastX: number[] = [];
+    return items.map((item) => {
+      let lane = 0;
+      while (lane < laneLastX.length && item.x - laneLastX[lane] < 22) lane += 1;
+      laneLastX[lane] = item.x;
+      return { ...item, top: DROP_LANES[Math.min(lane, DROP_LANES.length - 1)] };
+    });
+  }, [dropViews, viewHeading]);
 
   const rangeLimit = gun.rangeM + GPS_TOLERANCE_M;
 
@@ -614,21 +862,49 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   };
 
   const chooseBlaster = (nextId: string) => {
-    const nextGun = getBlaster(nextId);
-    setBlasterId(nextId);
+    equipBlaster(nextId);
     setSheet(null);
+    showToast(`${getBlaster(nextId).name} equipped`, 'success', 1600);
+  };
 
-    const elapsed = Date.now() - lastShotAtRef.current;
-    const remaining = lastShotAtRef.current > 0 ? Math.max(0, nextGun.fireMs - elapsed) : 0;
-    if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
-    cooldownTimerRef.current = null;
-    if (remaining > 0) {
-      setCooling(true);
-      cooldownTimerRef.current = window.setTimeout(() => setCooling(false), remaining);
-    } else {
-      setCooling(false);
+  const pickupDrop = (drop: DropView) => {
+    if (!me.alive) {
+      showToast('You are down — wait to respawn', 'danger');
+      return;
     }
-    showToast(`${nextGun.name} equipped`, 'success', 1600);
+    const dropGun = getBlaster(drop.blaster);
+    if (drop.distanceM === null) {
+      showFeedback(
+        'miss',
+        isMulti ? 'WAITING FOR GPS' : 'NO DROP DATA',
+        isMulti ? 'Allow location to pick up guns' : 'Try again',
+      );
+      return;
+    }
+    if (drop.distanceM > PICKUP_RANGE_M) {
+      showFeedback(
+        'miss',
+        'TOO FAR TO PICK UP',
+        `${dropGun.name} · ${formatDistance(drop.distanceM)} away · get within ${formatDistance(PICKUP_RANGE_M)}`,
+      );
+      return;
+    }
+
+    if (!isMulti) {
+      setSoloDrops((current) => current.filter((item) => item.id !== drop.id));
+      equipBlaster(drop.blaster);
+      setSheet(null);
+      playPickup();
+      showToast(`Picked up ${dropGun.name}`, 'success', 2000);
+      return;
+    }
+
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN || conn !== 'online') {
+      showToast('Reconnecting to the room — try again in a moment', 'danger');
+      return;
+    }
+    sendJson({ type: 'pickup', dropId: drop.id });
   };
 
   const fireAt = (target: Target) => {
@@ -662,6 +938,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
 
     const now = Date.now();
     if (now - lastShotAtRef.current < shotGun.fireMs) {
+      playDry();
       showToast('Reloading…', 'info', 900);
       return;
     }
@@ -669,6 +946,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     if (!isMulti) {
       lastShotAtRef.current = now;
       startCooldown(shotGun.fireMs);
+      playFireFx(shotGun.id);
       const nextHp = Math.max(0, target.hp - shotGun.damage);
       const down = nextHp <= 0;
 
@@ -688,12 +966,29 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           }));
         }, RESPAWN_MS);
         botTimersRef.current.set(target.id, timer);
+        // The downed target drops its blaster near the player, so it can be picked up.
+        const dropBearing = target.bearing ?? viewHeading;
+        const dropId = `solo-${target.id}-${++soloDropSeq.current}`;
+        setSoloDrops((current) => [
+          ...current.filter((item) => item.expiresAt > now && !item.id.startsWith(`solo-${target.id}-`)).slice(-4),
+          {
+            id: dropId,
+            blaster: target.blaster,
+            bearing: dropBearing,
+            distanceM: Math.min(distance, 10),
+            expiresAt: now + DROP_TTL_MS,
+          },
+        ]);
+        playKill();
+        setHitPulse((value) => value + 1);
         showFeedback('kill', `DOWNED ${target.name}`, `+1 point · ${formatDistance(distance)}`);
       } else {
         setBotStats((current) => ({
           ...current,
           [target.id]: { ...current[target.id], hp: nextHp },
         }));
+        playHit();
+        setHitPulse((value) => value + 1);
         showFeedback('hit', `HIT −${shotGun.damage}`, `${target.name} · ${formatDistance(distance)}`);
       }
       return;
@@ -718,6 +1013,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     }, 5000);
     pendingRef.current.set(shotId, timeout);
     sendJson({ type: 'shoot', shotId, targetId: target.id });
+    playFireFx(shotGun.id);
   };
 
   const onFire = () => {
@@ -727,6 +1023,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     }
     const shotGun = getBlaster(blasterId);
     if (Date.now() - lastShotAtRef.current < shotGun.fireMs) {
+      playDry();
       showToast('Reloading…', 'info', 900);
       return;
     }
@@ -735,6 +1032,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return;
     }
     if (hasAliveInView) {
+      playDry();
       showFeedback(
         'miss',
         'OUT OF RANGE',
@@ -840,6 +1138,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       </div>
 
       <div key={hurtKey} className={`hurt-flash ${hurtKey > 0 ? 'active' : ''}`} aria-hidden="true" />
+      {shotFx > 0 && <div key={shotFx} className="muzzle-flash" aria-hidden="true" />}
 
       <div
         ref={sceneRef}
@@ -883,6 +1182,33 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             );
           })}
 
+        {me.alive &&
+          dropMarkers.map(({ drop, x, top }) => {
+            const dropGun = getBlaster(drop.blaster);
+            const canPick = drop.distanceM !== null && drop.distanceM <= PICKUP_RANGE_M;
+            return (
+              <button
+                key={drop.id}
+                type="button"
+                className={`marker drop-marker ${canPick ? 'in' : 'out'}`}
+                style={{ left: `${x}%`, top: `${top}%`, '--gun': dropGun.color } as CSSProperties}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => pickupDrop(drop)}
+                aria-label={`Dropped ${dropGun.name}, ${formatDistance(drop.distanceM)} away. ${
+                  canPick ? 'Tap to pick up.' : 'Too far to pick up.'
+                }`}
+              >
+                <span className="marker-reticle drop-reticle">
+                  <GunIcon />
+                </span>
+                <span className="marker-name">{dropGun.short} DROP</span>
+                <span className="marker-dist">
+                  {canPick ? `PICK UP · ${formatDistance(drop.distanceM)}` : formatDistance(drop.distanceM)}
+                </span>
+              </button>
+            );
+          })}
+
         {showEmptyRoom && (
           <div className="empty-hint" onPointerDown={(event) => event.stopPropagation()}>
             <span className="eyebrow">NOBODY HERE YET</span>
@@ -896,7 +1222,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         )}
 
         {me.alive && (
-          <div className="crosshair" aria-hidden="true">
+          <div key={hitPulse} className={`crosshair ${hitPulse > 0 ? 'pulse' : ''}`} aria-hidden="true">
             <CrosshairIcon />
           </div>
         )}
@@ -912,13 +1238,39 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
               {isMulti && <span className="room-state">{connectionText}</span>}
             </div>
             <div className="top-actions">
+              <button
+                type="button"
+                className="icon-btn icon-only"
+                onClick={toggleSound}
+                aria-label={muted ? 'Turn sound on' : 'Mute sound'}
+                aria-pressed={muted}
+              >
+                {muted ? <SoundOffIcon /> : <SoundOnIcon />}
+              </button>
+              {canFullscreen && (
+                <button
+                  type="button"
+                  className="icon-btn icon-only"
+                  onClick={toggleFullscreen}
+                  aria-label={fullscreen ? 'Leave full screen' : 'Go full screen'}
+                >
+                  {fullscreen ? <FullscreenExitIcon /> : <FullscreenIcon />}
+                </button>
+              )}
               {isMulti && (
                 <button type="button" className="icon-btn" onClick={() => void invite()}>
                   <ShareIcon />
                   INVITE
                 </button>
               )}
-              <button type="button" className="icon-btn exit" onClick={onExit}>
+              <button
+                type="button"
+                className="icon-btn exit"
+                onClick={() => {
+                  void exitFullscreen();
+                  onExit();
+                }}
+              >
                 <ExitIcon />
                 EXIT
               </button>
@@ -1014,6 +1366,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
 
           <button
             type="button"
+            ref={fireBtnRef}
             className={`fire-btn ${cooling ? 'cooling' : ''}`}
             onClick={onFire}
             aria-label={`Fire ${gun.name}`}
@@ -1036,7 +1389,9 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         <div className="respawn-overlay" role="alert">
           <div className="respawn-card">
             <span className="eyebrow danger">YOU ARE DOWN</span>
-            <strong className="respawn-count">{respawnIn > 0 ? respawnIn : '…'}</strong>
+            <strong key={respawnIn} className="respawn-count">
+              {respawnIn > 0 ? respawnIn : '…'}
+            </strong>
             <p>
               {respawnIn > 0
                 ? `Respawning in ${respawnIn} s. Stay where you are.`
@@ -1135,6 +1490,68 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                       <button type="button" className="pill-btn" onClick={() => void copyInviteLink()}>
                         COPY LINK
                       </button>
+                    </div>
+                  </div>
+                )}
+
+                {dropViews.length > 0 && (
+                  <div className="drop-section">
+                    <span className="eyebrow">DROPPED GUNS · {dropViews.length}</span>
+                    <div className="nearby-list">
+                      {dropViews.map((drop) => {
+                        const dropGun = getBlaster(drop.blaster);
+                        const rel = drop.bearing !== null ? angleDelta(viewHeading, drop.bearing) : 0;
+                        const canPick = drop.distanceM !== null && drop.distanceM <= PICKUP_RANGE_M;
+                        return (
+                          <div
+                            key={drop.id}
+                            className="nearby-row drop-row"
+                            style={{ '--gun': dropGun.color } as CSSProperties}
+                          >
+                            <div className="nearby-main">
+                              <div className="nearby-title">
+                                <strong className="drop-gun-name">{dropGun.name}</strong>
+                                <span className="nearby-gun">DROPPED</span>
+                              </div>
+                              <div className="nearby-meta">
+                                <span className="dist">{formatDistance(drop.distanceM)}</span>
+                                <span className={`nearby-status ${canPick ? 'in' : ''}`}>
+                                  {drop.distanceM === null
+                                    ? isMulti
+                                      ? 'NO GPS FIX'
+                                      : 'NO DATA'
+                                    : canPick
+                                      ? 'IN PICKUP REACH'
+                                      : `GET WITHIN ${formatDistance(PICKUP_RANGE_M)}`}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="drop-actions">
+                              <button
+                                type="button"
+                                className="look-btn"
+                                disabled={drop.bearing === null}
+                                onClick={() => {
+                                  if (drop.bearing !== null) lookAt(drop.bearing);
+                                }}
+                              >
+                                <span className="look-arrow" style={{ transform: `rotate(${rel}deg)` }}>
+                                  <ArrowUpIcon />
+                                </span>
+                                LOOK
+                              </button>
+                              <button
+                                type="button"
+                                className="pickup-btn"
+                                disabled={!me.alive}
+                                onClick={() => pickupDrop(drop)}
+                              >
+                                PICK UP
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

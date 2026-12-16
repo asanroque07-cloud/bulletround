@@ -25,6 +25,14 @@ export interface PlayerState {
   score: number;
 }
 
+export interface Drop {
+  id: string;
+  blaster: string;
+  lat: number;
+  lng: number;
+  expiresAt: number;
+}
+
 export type TargetKind = 'player' | 'bot';
 
 export interface Target {
@@ -41,7 +49,7 @@ export interface Target {
 }
 
 export type ServerMessage =
-  | { type: 'welcome'; room: string; you: PlayerState; players: PlayerState[] }
+  | { type: 'welcome'; room: string; you: PlayerState; players: PlayerState[]; drops: Drop[] }
   | { type: 'player-joined'; player: PlayerState }
   | { type: 'player-left'; id: string }
   | { type: 'player-moved'; id: string; lat: number; lng: number }
@@ -70,6 +78,10 @@ export type ServerMessage =
       distanceM?: number;
       rangeM?: number;
     }
+  | { type: 'drop-created'; drop: Drop }
+  | { type: 'drop-picked'; dropId: string; player: PlayerState }
+  | { type: 'drop-removed'; dropId: string; reason: string }
+  | { type: 'pickup-miss'; dropId: string; reason: string; distanceM?: number; rangeM?: number }
   | { type: 'error'; code: string; message: string };
 
 export type ConnectionState = 'connecting' | 'online' | 'reconnecting';

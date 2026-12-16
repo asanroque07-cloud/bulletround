@@ -1,0 +1,209 @@
+/**
+ * Small Web Audio sound kit for BulletRound.
+ * No audio files: every sound is made from short tones and noise bursts.
+ */
+
+const MUTE_KEY = 'bulletround.muted';
+
+let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+let noiseBuffer: AudioBuffer | null = null;
+let mutedCache: boolean | null = null;
+
+function isMuted(): boolean {
+  if (mutedCache === null) {
+    try {
+      mutedCache = window.localStorage.getItem(MUTE_KEY) === '1';
+    } catch {
+      mutedCache = false;
+    }
+  }
+  return mutedCache;
+}
+
+export function isSoundMuted(): boolean {
+  return isMuted();
+}
+
+export function setSoundMuted(value: boolean): void {
+  mutedCache = value;
+  try {
+    window.localStorage.setItem(MUTE_KEY, value ? '1' : '0');
+  } catch {
+    /* private mode or blocked storage */
+  }
+}
+
+function getCtx(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (ctx) {
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+    return ctx;
+  }
+  try {
+    const Ctor: typeof AudioContext | undefined =
+      window.AudioContext ??
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    ctx = new Ctor();
+    master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
+  } catch {
+    ctx = null;
+    master = null;
+    return null;
+  }
+  if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+  return ctx;
+}
+
+/** Call from a tap or click so phones allow sound to start. */
+export function unlockAudio(): void {
+  const c = getCtx();
+  if (!c) return;
+  if (c.state === 'suspended') void c.resume().catch(() => undefined);
+}
+
+function output(c: AudioContext): AudioNode {
+  return master ?? c.destination;
+}
+
+function getNoise(c: AudioContext): AudioBuffer {
+  if (noiseBuffer && noiseBuffer.sampleRate === c.sampleRate) return noiseBuffer;
+  const length = Math.floor(c.sampleRate * 0.8);
+  const buffer = c.createBuffer(1, length, c.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i += 1) data[i] = Math.random() * 2 - 1;
+  noiseBuffer = buffer;
+  return buffer;
+}
+
+interface ToneOptions {
+  type?: OscillatorType;
+  from: number;
+  to: number;
+  duration: number;
+  gain: number;
+  delay?: number;
+}
+
+function tone(c: AudioContext, o: ToneOptions): void {
+  const t0 = c.currentTime + (o.delay ?? 0);
+  const end = t0 + o.duration;
+  const osc = c.createOscillator();
+  const amp = c.createGain();
+  osc.type = o.type ?? 'sine';
+  osc.frequency.setValueAtTime(Math.max(20, o.from), t0);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(20, o.to), end);
+  amp.gain.setValueAtTime(0.0001, t0);
+  amp.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.gain), t0 + Math.min(0.014, o.duration * 0.3));
+  amp.gain.exponentialRampToValueAtTime(0.0001, end);
+  osc.connect(amp);
+  amp.connect(output(c));
+  osc.start(t0);
+  osc.stop(end + 0.03);
+}
+
+interface NoiseOptions {
+  duration: number;
+  gain: number;
+  from?: number;
+  to?: number;
+  delay?: number;
+}
+
+function noise(c: AudioContext, o: NoiseOptions): void {
+  const t0 = c.currentTime + (o.delay ?? 0);
+  const end = t0 + o.duration;
+  const src = c.createBufferSource();
+  src.buffer = getNoise(c);
+  const filter = c.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(Math.max(60, o.from ?? 2400), t0);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(60, o.to ?? 400), end);
+  filter.Q.value = 0.7;
+  const amp = c.createGain();
+  amp.gain.setValueAtTime(Math.max(0.0002, o.gain), t0);
+  amp.gain.exponentialRampToValueAtTime(0.0001, end);
+  src.connect(filter);
+  filter.connect(amp);
+  amp.connect(output(c));
+  src.start(t0);
+  src.stop(end + 0.03);
+}
+
+interface ShotSpec {
+  type: OscillatorType;
+  from: number;
+  to: number;
+  duration: number;
+  gain: number;
+  noiseGain: number;
+  noiseFrom: number;
+  noiseTo: number;
+}
+
+const SHOT_SPECS: Record<string, ShotSpec> = {
+  pistol: { type: 'triangle', from: 760, to: 190, duration: 0.14, gain: 0.42, noiseGain: 0.16, noiseFrom: 3200, noiseTo: 800 },
+  smg: { type: 'square', from: 980, to: 340, duration: 0.07, gain: 0.24, noiseGain: 0.14, noiseFrom: 4200, noiseTo: 1200 },
+  rifle: { type: 'sawtooth', from: 520, to: 120, duration: 0.2, gain: 0.36, noiseGain: 0.2, noiseFrom: 2800, noiseTo: 500 },
+  shotgun: { type: 'sawtooth', from: 190, to: 55, duration: 0.3, gain: 0.46, noiseGain: 0.34, noiseFrom: 1800, noiseTo: 180 },
+  sniper: { type: 'sawtooth', from: 300, to: 60, duration: 0.5, gain: 0.5, noiseGain: 0.3, noiseFrom: 2400, noiseTo: 140 },
+};
+
+export function playShot(blasterId: string): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  const spec = SHOT_SPECS[blasterId] ?? SHOT_SPECS.pistol;
+  tone(c, { type: spec.type, from: spec.from, to: spec.to, duration: spec.duration, gain: spec.gain });
+  noise(c, { duration: spec.duration + 0.03, gain: spec.noiseGain, from: spec.noiseFrom, to: spec.noiseTo });
+}
+
+export function playHit(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'sine', from: 560, to: 250, duration: 0.09, gain: 0.34 });
+  noise(c, { duration: 0.06, gain: 0.12, from: 3000, to: 900 });
+}
+
+export function playKill(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'triangle', from: 620, to: 880, duration: 0.11, gain: 0.34 });
+  tone(c, { type: 'triangle', from: 880, to: 1320, duration: 0.18, gain: 0.34, delay: 0.1 });
+}
+
+export function playHurt(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'square', from: 210, to: 75, duration: 0.22, gain: 0.3 });
+  noise(c, { duration: 0.14, gain: 0.2, from: 900, to: 160 });
+}
+
+export function playDown(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'sawtooth', from: 420, to: 55, duration: 0.55, gain: 0.36 });
+  noise(c, { duration: 0.4, gain: 0.24, from: 1400, to: 120 });
+}
+
+export function playPickup(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'sine', from: 520, to: 720, duration: 0.09, gain: 0.3 });
+  tone(c, { type: 'sine', from: 760, to: 1120, duration: 0.14, gain: 0.3, delay: 0.09 });
+}
+
+export function playDry(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'square', from: 160, to: 110, duration: 0.05, gain: 0.14 });
+}
