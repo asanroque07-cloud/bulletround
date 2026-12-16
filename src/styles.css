@@ -921,8 +921,25 @@ input:focus-visible {
   font-weight: 800;
 }
 
-.marker.loot-marker .marker-name {
-  color: var(--gun, #ffd24a);
+.marker.loadout-marker {
+  cursor: pointer;
+  z-index: 2;
+}
+
+.marker.loadout-marker .drop-reticle {
+  width: 52px;
+  height: 52px;
+  color: var(--lime);
+  animation: dropFloat 1.8s ease-in-out infinite;
+}
+
+.marker.loadout-marker .drop-reticle svg {
+  filter: drop-shadow(0 0 7px currentColor);
+}
+
+.marker.loadout-marker .marker-name {
+  color: var(--lime);
+  text-shadow: 0 1px 3px #000;
 }
 
 .scope-overlay {
@@ -2055,14 +2072,6 @@ input:focus-visible {
   border-color: var(--lime);
   color: #071006;
   font-weight: 800;
-}
-
-.loot-row {
-  border-color: rgba(255, 210, 74, 0.28);
-}
-
-.loot-row .nearby-gun {
-  color: var(--gun, #ffd24a);
 }
 
 .drop-row {

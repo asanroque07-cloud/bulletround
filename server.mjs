@@ -14,6 +14,8 @@ import {
   LOOT_INITIAL,
   LOOT_ITEM_IDS,
   LOOT_MAX,
+  LOOT_SPAWN_MAX_M,
+  LOOT_SPAWN_MIN_M,
   LOOT_TTL_MS,
   PICKUP_RANGE_M,
   RESPAWN_MS,
@@ -207,7 +209,11 @@ function makeLoot(roomCode, origin) {
   if (lootMap.size >= LOOT_MAX) return null;
   const now = Date.now();
   const item = LOOT_ITEM_IDS[Math.floor(Math.random() * LOOT_ITEM_IDS.length)];
-  const spot = offsetLatLng(origin, Math.random() * 360, 8 + Math.random() * 52);
+  const spot = offsetLatLng(
+    origin,
+    Math.random() * 360,
+    LOOT_SPAWN_MIN_M + Math.random() * (LOOT_SPAWN_MAX_M - LOOT_SPAWN_MIN_M),
+  );
   const loot = {
     id: `l-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     item,

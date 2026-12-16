@@ -8,9 +8,13 @@ import {
   FOV_DEG,
   GPS_TOLERANCE_M,
   HP_MAX,
+  LOADOUT_MAX_M,
+  LOADOUT_MIN_M,
   LOOT_INITIAL,
   LOOT_ITEM_IDS,
   LOOT_META,
+  LOOT_SPAWN_MAX_M,
+  LOOT_SPAWN_MIN_M,
   LOOT_TTL_MS,
   PICKUP_RANGE_M,
   RESPAWN_MS,
@@ -58,6 +62,7 @@ import {
   CashIcon,
   CloseIcon,
   CompassIcon,
+  CrateIcon,
   CrosshairIcon,
   ExitIcon,
   FullscreenExitIcon,
@@ -153,10 +158,6 @@ function lootName(item: LootItem, blaster?: string, amount?: number): string {
   return 'Loot bag';
 }
 
-function lootLabel(item: LootItem): string {
-  return LOOT_META[item]?.label ?? 'LOOT';
-}
-
 function lootColor(item: LootItem): string {
   return LOOT_META[item]?.color ?? '#ffd24a';
 }
@@ -164,6 +165,8 @@ function lootColor(item: LootItem): string {
 const TOP_LANES = [40, 27, 53, 17];
 const DROP_LANES = [62, 68, 56, 65];
 const LOOT_LANES = [54, 60, 50, 57];
+const LOADOUT_ANGLE_DEG = 21;
+const LOADOUT_TOP = 58;
 const FEEDBACK_MS = 1350;
 
 type Sheet = 'blaster' | 'nearby' | null;
@@ -255,6 +258,11 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const [soloDrops, setSoloDrops] = useState<SoloDrop[]>([]);
   const [lootList, setLootList] = useState<Loot[]>([]);
   const [soloLoot, setSoloLoot] = useState<SoloLoot[]>([]);
+  // Personal loadout crate: floats beside the player, at least 3 feet away.
+  const [loadout] = useState(() => ({
+    side: (Math.random() < 0.5 ? -1 : 1) as -1 | 1,
+    distanceM: Math.round((LOADOUT_MIN_M + Math.random() * (LOADOUT_MAX_M - LOADOUT_MIN_M)) * 10) / 10,
+  }));
   const [botPos, setBotPos] = useState<BotPositions>(initialBotPos);
   const [scoped, setScoped] = useState(false);
   const [cash, setCash] = useState(0);
@@ -890,7 +898,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       blaster: item === 'gun' ? pickRandomBlasterId() : undefined,
       amount: item === 'cash' ? CASH_VALUES[Math.floor(Math.random() * CASH_VALUES.length)] : undefined,
       bearing: normalizeBearing(base + (-62 + Math.random() * 124)),
-      distanceM: Math.round((8 + Math.random() * 17) * 10) / 10,
+      distanceM: Math.round((LOOT_SPAWN_MIN_M + Math.random() * (LOOT_SPAWN_MAX_M - LOOT_SPAWN_MIN_M)) * 10) / 10,
       expiresAt: Date.now() + LOOT_TTL_MS,
     });
     setSoloLoot([...LOOT_ITEM_IDS].map((item) => make(item as LootItem)));
@@ -1070,7 +1078,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       .sort((a, b) => (a.distanceM ?? Infinity) - (b.distanceM ?? Infinity));
   }, [isMulti, lootList, soloLoot, myPos, nowTick]);
 
-  // Put loot crates in camera view above the dropped guns.
+  // Loot crates only show as floating crates in the camera view. No distance, no list.
   const lootMarkers = useMemo(() => {
     const halfTan = Math.tan(((viewFov / 2) * Math.PI) / 180);
     const items: { loot: LootView; x: number }[] = [];
@@ -1090,6 +1098,14 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return { ...item, top: LOOT_LANES[Math.min(lane, LOOT_LANES.length - 1)] };
     });
   }, [lootViews, viewHeading, viewFov]);
+
+  // The loadout crate sits near the player, just left or right of the centre view.
+  const loadoutMarker = useMemo(() => {
+    const halfTan = Math.tan(((viewFov / 2) * Math.PI) / 180);
+    const rel = loadout.side * LOADOUT_ANGLE_DEG;
+    const rawX = 50 + (Math.tan((rel * Math.PI) / 180) / halfTan) * 43;
+    return { x: Math.min(90, Math.max(10, rawX)), top: LOADOUT_TOP };
+  }, [viewFov, loadout.side]);
 
   const rangeLimit = gun.rangeM + GPS_TOLERANCE_M;
 
@@ -1231,11 +1247,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return;
     }
     if (loot.distanceM > pickupRange) {
-      showFeedback(
-        'miss',
-        'TOO FAR TO PICK UP',
-        `${name} · ${formatDistance(loot.distanceM)} away · get within ${formatDistance(pickupRange)}`,
-      );
+      showFeedback('miss', 'TOO FAR TO TAKE', `${name} · move closer`);
       return;
     }
 
@@ -1252,6 +1264,15 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return;
     }
     sendJson({ type: 'pickup-loot', lootId: loot.id });
+  };
+
+  const openLoadout = () => {
+    if (!me.alive) {
+      showToast('You are down — wait to respawn', 'danger');
+      return;
+    }
+    playPickup();
+    setSheet('blaster');
   };
 
   const toggleScope = () => {
@@ -1580,7 +1601,6 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                     : loot.item === 'scope'
                       ? ScopeIcon
                       : BagIcon;
-            const title = loot.item === 'gun' ? `${getBlaster(loot.blaster ?? 'pistol').short} GUN` : lootLabel(loot.item);
             return (
               <button
                 key={loot.id}
@@ -1589,20 +1609,30 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                 style={{ left: `${x}%`, top: `${top}%`, '--gun': color } as CSSProperties}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={() => pickupLoot(loot)}
-                aria-label={`${lootName(loot.item, loot.blaster, loot.amount)} crate, ${formatDistance(
-                  loot.distanceM,
-                )} away. ${canPick ? 'Tap to take.' : 'Too far to take.'}`}
+                aria-label={canPick ? 'Floating loot crate. Tap to take.' : 'Floating loot crate. Move closer to take.'}
               >
                 <span className="marker-reticle drop-reticle loot-reticle">
                   <LootIcon />
                 </span>
-                <span className="marker-name">{title}</span>
-                <span className="marker-dist">
-                  {canPick ? `TAKE · ${formatDistance(loot.distanceM)}` : formatDistance(loot.distanceM)}
-                </span>
               </button>
             );
           })}
+
+        {me.alive && (
+          <button
+            type="button"
+            className="marker loadout-marker"
+            style={{ left: `${loadoutMarker.x}%`, top: `${loadoutMarker.top}%` }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={openLoadout}
+            aria-label={`Loadout crate, ${formatDistance(loadout.distanceM)} away. Tap to choose your blaster.`}
+          >
+            <span className="marker-reticle drop-reticle loadout-reticle">
+              <CrateIcon />
+            </span>
+            <span className="marker-name">LOADOUT</span>
+          </button>
+        )}
 
         {showEmptyRoom && (
           <div className="empty-hint" onPointerDown={(event) => event.stopPropagation()}>
@@ -1949,70 +1979,6 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                     <BagIcon /> {bag ? `BAG ${pickupRange} m` : 'NO BAG'}
                   </span>
                 </div>
-
-                {lootViews.length > 0 && (
-                  <div className="drop-section loot-section">
-                    <span className="eyebrow">LOOT CRATES · {lootViews.length}</span>
-                    <div className="nearby-list">
-                      {lootViews.map((loot) => {
-                        const color = lootColor(loot.item);
-                        const rel = loot.bearing !== null ? angleDelta(viewHeading, loot.bearing) : 0;
-                        const canPick = loot.distanceM !== null && loot.distanceM <= pickupRange;
-                        return (
-                          <div
-                            key={loot.id}
-                            className="nearby-row drop-row loot-row"
-                            style={{ '--gun': color } as CSSProperties}
-                          >
-                            <div className="nearby-main">
-                              <div className="nearby-title">
-                                <strong className="drop-gun-name">
-                                  {lootName(loot.item, loot.blaster, loot.amount)}
-                                </strong>
-                                <span className="nearby-gun">{lootLabel(loot.item)}</span>
-                              </div>
-                              <div className="nearby-meta">
-                                <span className="dist">{formatDistance(loot.distanceM)}</span>
-                                <span className={`nearby-status ${canPick ? 'in' : ''}`}>
-                                  {loot.distanceM === null
-                                    ? isMulti
-                                      ? 'NO GPS FIX'
-                                      : 'NO DATA'
-                                    : canPick
-                                      ? 'IN PICKUP REACH'
-                                      : `GET WITHIN ${formatDistance(pickupRange)}`}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="drop-actions">
-                              <button
-                                type="button"
-                                className="look-btn"
-                                disabled={loot.bearing === null}
-                                onClick={() => {
-                                  if (loot.bearing !== null) lookAt(loot.bearing);
-                                }}
-                              >
-                                <span className="look-arrow" style={{ transform: `rotate(${rel}deg)` }}>
-                                  <ArrowUpIcon />
-                                </span>
-                                LOOK
-                              </button>
-                              <button
-                                type="button"
-                                className="pickup-btn"
-                                disabled={!me.alive}
-                                onClick={() => pickupLoot(loot)}
-                              >
-                                TAKE
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
 
                 {dropViews.length > 0 && (
                   <div className="drop-section">

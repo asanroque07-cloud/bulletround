@@ -27,6 +27,12 @@ export const DROP_TTL_MS = 60000;
 export const LOOT_TTL_MS = 90000;
 export const LOOT_MAX = 8;
 export const LOOT_INITIAL = 4;
+/** Loot crates spawn this far from a player, inside pickup reach. */
+export const LOOT_SPAWN_MIN_M = 3;
+export const LOOT_SPAWN_MAX_M = 18;
+/** The loadout crate floats near the player, at least 3 feet (1 m) away. */
+export const LOADOUT_MIN_M = 1.2;
+export const LOADOUT_MAX_M = 2.4;
 
 /** Loot item types found in loot crates on the field. */
 export const LOOT_ITEM_IDS = Object.freeze(['gun', 'cash', 'bullets', 'scope', 'bag']);

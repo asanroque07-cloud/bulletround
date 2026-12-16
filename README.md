@@ -24,10 +24,13 @@ shows on their phone in real time.
 - **Dropped guns** - when a player or practice target is downed, their blaster drops on the field for
   60 seconds. Walk within 20 m and tap the drop in the camera view, or use **NEARBY** and tap
   **PICK UP**, to equip it.
-- **Loot crates** - crates lie on the field and hold a gun, cash, ammo, a scope, or a loot bag. Get
-  within 20 m and tap the crate (or use **NEARBY** and tap **TAKE**). Cash adds to your cash total,
-  ammo reloads your blaster at once, a scope lets any gun zoom x2, and a loot bag raises pickup reach
-  to 35 m. Crates expire after 90 seconds and new ones appear.
+- **Floating loot crates** - crates spawn 3 to 18 m from a player and float in the camera view.
+  No distance or list shows where they are. Look around to find one, then tap it to take it. A crate
+  holds a gun, cash, ammo, a scope, or a loot bag. Cash adds to your cash total, ammo reloads your
+  blaster at once, a scope lets any gun zoom x2, and a loot bag raises pickup reach to 35 m. Crates
+  expire after 90 seconds and new ones appear.
+- **Loadout crate** - a small LOADOUT crate floats near you, about 4 to 8 feet away, in practice
+  and in rooms. Tap it to open the armory and pick a blaster.
 - **Practice solo** - five simulated targets that walk around, so their distance and direction keep
   changing. One phone can play without GPS.
 
@@ -70,7 +73,8 @@ turn. If the compass is missing, drag the scene or use **LOOK**.
 - HP starts at 100. A downed player respawns after 3 seconds and gets 1 point for the shooter.
 - A downed player drops their blaster where they fall. Any alive player within 20 m can pick it up
   (35 m with a loot bag). Dropped guns disappear after 60 seconds.
-- Loot crates spawn around players who have a GPS fix. The same pickup reach rule applies.
+- Loot crates spawn 3 to 18 m around players who have a GPS fix. The same pickup reach rule
+  applies. Crates do not show on the NEARBY list.
 - Range has a 10 m tolerance for GPS error. Blasters and values are defined in
   `src/shared/game.js`.
 - Room codes are 2 to 8 letters or numbers. Only players in the same room can see or shoot each other.
