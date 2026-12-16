@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import {
+  BAG_PICKUP_RANGE_M,
   BLASTERS,
+  CASH_VALUES,
   DROP_TTL_MS,
   FOV_DEG,
   GPS_TOLERANCE_M,
   HP_MAX,
+  LOOT_INITIAL,
+  LOOT_ITEM_IDS,
+  LOOT_META,
+  LOOT_TTL_MS,
   PICKUP_RANGE_M,
   RESPAWN_MS,
   angleDelta,
@@ -23,6 +29,7 @@ import { copyText } from '../lib/clipboard';
 import { enterFullscreen, exitFullscreen, isFullscreen, isFullscreenSupported } from '../lib/fullscreen';
 import {
   isSoundMuted,
+  playCash,
   playDown,
   playDry,
   playHit,
@@ -33,9 +40,22 @@ import {
   setSoundMuted,
   unlockAudio,
 } from '../lib/sound';
-import type { ConnectionState, Drop, GeoPosition, PlayerState, ServerMessage, Session, Target } from '../types';
+import type {
+  ConnectionState,
+  Drop,
+  GeoPosition,
+  Loot,
+  LootItem,
+  PlayerState,
+  ServerMessage,
+  Session,
+  Target,
+} from '../types';
 import {
+  AmmoIcon,
   ArrowUpIcon,
+  BagIcon,
+  CashIcon,
   CloseIcon,
   CompassIcon,
   CrosshairIcon,
@@ -45,6 +65,7 @@ import {
   GunIcon,
   PinIcon,
   ReticleIcon,
+  ScopeIcon,
   ShareIcon,
   SoundOffIcon,
   SoundOnIcon,
@@ -81,8 +102,68 @@ function initialBotStats(): BotStats {
   return stats;
 }
 
+interface BotPos {
+  offsetDeg: number;
+  distanceM: number;
+}
+
+type BotPositions = Record<string, BotPos>;
+
+function initialBotPos(): BotPositions {
+  const pos: BotPositions = {};
+  for (const bot of BOT_DEFS) {
+    pos[bot.id] = { offsetDeg: bot.offsetDeg, distanceM: bot.distanceM };
+  }
+  return pos;
+}
+
+interface BotMotion extends BotPos {
+  vDeg: number;
+  vM: number;
+  minM: number;
+  maxM: number;
+  baseOffset: number;
+}
+
+function initialBotMotion(): Record<string, BotMotion> {
+  const motion: Record<string, BotMotion> = {};
+  for (const bot of BOT_DEFS) {
+    motion[bot.id] = {
+      offsetDeg: bot.offsetDeg,
+      distanceM: bot.distanceM,
+      vDeg: (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 14),
+      vM: (Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random() * 1.6),
+      minM: Math.max(4, Math.round(bot.distanceM * 0.35)),
+      maxM: Math.round(bot.distanceM * 1.8 + 12),
+      baseOffset: bot.offsetDeg,
+    };
+  }
+  return motion;
+}
+
+function pickRandomBlasterId(): string {
+  return BLASTERS[Math.floor(Math.random() * BLASTERS.length)].id;
+}
+
+function lootName(item: LootItem, blaster?: string, amount?: number): string {
+  if (item === 'gun') return getBlaster(blaster ?? 'pistol').name;
+  if (item === 'cash') return `$${amount ?? 50} cash`;
+  if (item === 'bullets') return 'Ammo box';
+  if (item === 'scope') return 'Scope';
+  return 'Loot bag';
+}
+
+function lootLabel(item: LootItem): string {
+  return LOOT_META[item]?.label ?? 'LOOT';
+}
+
+function lootColor(item: LootItem): string {
+  return LOOT_META[item]?.color ?? '#ffd24a';
+}
+
 const TOP_LANES = [40, 27, 53, 17];
 const DROP_LANES = [62, 68, 56, 65];
+const LOOT_LANES = [54, 60, 50, 57];
 const FEEDBACK_MS = 1350;
 
 type Sheet = 'blaster' | 'nearby' | null;
@@ -115,6 +196,26 @@ interface SoloDrop {
   blaster: string;
   bearing: number;
   distanceM: number;
+  expiresAt: number;
+}
+
+interface SoloLoot {
+  id: string;
+  item: LootItem;
+  blaster?: string;
+  amount?: number;
+  bearing: number;
+  distanceM: number;
+  expiresAt: number;
+}
+
+interface LootView {
+  id: string;
+  item: LootItem;
+  blaster?: string;
+  amount?: number;
+  distanceM: number | null;
+  bearing: number | null;
   expiresAt: number;
 }
 
@@ -152,6 +253,14 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const [botStats, setBotStats] = useState<BotStats>(initialBotStats);
   const [drops, setDrops] = useState<Drop[]>([]);
   const [soloDrops, setSoloDrops] = useState<SoloDrop[]>([]);
+  const [lootList, setLootList] = useState<Loot[]>([]);
+  const [soloLoot, setSoloLoot] = useState<SoloLoot[]>([]);
+  const [botPos, setBotPos] = useState<BotPositions>(initialBotPos);
+  const [scoped, setScoped] = useState(false);
+  const [cash, setCash] = useState(0);
+  const [ammo, setAmmo] = useState(0);
+  const [hasScopeLoot, setHasScopeLoot] = useState(false);
+  const [bag, setBag] = useState(false);
   const [spawnHeading, setSpawnHeading] = useState<number | null>(null);
   const [panOffset, setPanOffset] = useState(0);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -177,7 +286,10 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const lastShotAtRef = useRef(0);
   const cooldownTimerRef = useRef<number | null>(null);
   const botTimersRef = useRef<Map<string, number>>(new Map());
+  const botMotionRef = useRef<Record<string, BotMotion>>(initialBotMotion());
   const soloDropSeq = useRef(0);
+  const soloLootSeq = useRef(0);
+  const lootSeededRef = useRef(false);
   const feedbackSeq = useRef(0);
   const feedbackTimer = useRef<number | null>(null);
   const toastSeq = useRef(0);
@@ -305,6 +417,39 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     }
   }, []);
 
+  const applyLoot = useCallback(
+    (item: LootItem, blaster?: string, amount?: number) => {
+      if (item === 'gun' && blaster) {
+        const nextGun = getBlaster(blaster);
+        equipBlaster(blaster);
+        playPickup();
+        showToast(`Picked up ${nextGun.name}`, 'success', 2000);
+      } else if (item === 'cash') {
+        const value = amount ?? 50;
+        setCash((current) => current + value);
+        playCash();
+        showToast(`Picked up $${value} cash`, 'success', 2000);
+      } else if (item === 'bullets') {
+        setAmmo((current) => current + 1);
+        lastShotAtRef.current = 0;
+        if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
+        cooldownTimerRef.current = null;
+        setCooling(false);
+        playPickup();
+        showToast('Picked up an ammo box — reloaded', 'success', 2200);
+      } else if (item === 'scope') {
+        setHasScopeLoot(true);
+        playPickup();
+        showToast('Picked up a scope — tap SCOPE to zoom', 'success', 2600);
+      } else if (item === 'bag') {
+        setBag(true);
+        playPickup();
+        showToast(`Picked up a loot bag — pickup reach ${BAG_PICKUP_RANGE_M} m`, 'success', 2600);
+      }
+    },
+    [equipBlaster, showToast],
+  );
+
   // Clear local timers when the arena closes.
   useEffect(() => {
     return () => {
@@ -328,6 +473,11 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       document.removeEventListener('webkitfullscreenchange', onChange);
     };
   }, []);
+
+  // Turn the scope off when the equipped blaster has no scope and no scope loot is held.
+  useEffect(() => {
+    if (getBlaster(blasterId).scope <= 0 && !hasScopeLoot) setScoped(false);
+  }, [blasterId, hasScopeLoot]);
 
   // Escape closes an open sheet.
   useEffect(() => {
@@ -367,6 +517,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             respawnAt: null,
           }));
           setDrops(msg.drops ?? []);
+          setLootList(msg.loot ?? []);
           break;
         }
         case 'player-joined': {
@@ -520,6 +671,31 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           setDrops((current) => current.filter((drop) => drop.id !== msg.dropId));
           break;
         }
+        case 'loot-created': {
+          setLootList((current) => [...current.filter((loot) => loot.id !== msg.loot.id), msg.loot]);
+          break;
+        }
+        case 'loot-removed': {
+          setLootList((current) => current.filter((loot) => loot.id !== msg.lootId));
+          break;
+        }
+        case 'loot-picked': {
+          setLootList((current) => current.filter((loot) => loot.id !== msg.lootId));
+          const picker = msg.player;
+          if (picker.id === playerId) {
+            applyLoot(msg.item, msg.blaster ?? picker.blaster, msg.amount);
+            setSheet(null);
+          } else {
+            setPlayers((current) => {
+              if (current.some((player) => player.id === picker.id)) {
+                return current.map((player) => (player.id === picker.id ? picker : player));
+              }
+              return [...current, picker];
+            });
+            showToast(`${picker.name} took ${lootName(msg.item, msg.blaster, msg.amount)}`, 'info', 2200);
+          }
+          break;
+        }
         case 'pickup-miss': {
           if (msg.reason === 'too_far') {
             showFeedback(
@@ -528,7 +704,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
               `${formatDistance(msg.distanceM)} away · get within ${formatDistance(msg.rangeM)}`,
             );
           } else if (msg.reason === 'no_drop') {
-            showToast('That gun is already gone', 'info', 1800);
+            showToast(msg.lootId ? 'That loot is already gone' : 'That gun is already gone', 'info', 1800);
           } else if (msg.reason === 'you_down') {
             showToast('You are down — wait to respawn', 'danger');
           } else if (msg.reason === 'no_location') {
@@ -600,6 +776,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         clearPending();
         setPlayers([]);
         setDrops([]);
+        setLootList([]);
         setConn('reconnecting');
         retryTimer = window.setTimeout(
           () => {
@@ -635,8 +812,19 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       if (wsRef.current === socket) wsRef.current = null;
       setPlayers([]);
       setDrops([]);
+      setLootList([]);
     };
-  }, [isMulti, session.room, session.id, session.name, showFeedback, showToast, equipBlaster, kickScene]);
+  }, [
+    isMulti,
+    session.room,
+    session.id,
+    session.name,
+    showFeedback,
+    showToast,
+    equipBlaster,
+    kickScene,
+    applyLoot,
+  ]);
 
   // Share live position with the room.
   useEffect(() => {
@@ -657,6 +845,67 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     else if (compass.status === 'unavailable') setSpawnHeading(0);
   }, [isMulti, spawnHeading, compass.status, compass.heading]);
 
+  // Practice targets walk around. Their distance and direction keep changing.
+  useEffect(() => {
+    if (isMulti) return;
+    let last = Date.now();
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const dt = Math.min(0.4, (now - last) / 1000);
+      last = now;
+      const motion = botMotionRef.current;
+      const next: BotPositions = {};
+      for (const bot of BOT_DEFS) {
+        const m = motion[bot.id];
+        m.offsetDeg += m.vDeg * dt;
+        m.distanceM += m.vM * dt;
+        if (m.offsetDeg > m.baseOffset + 42 || m.offsetDeg < m.baseOffset - 42) {
+          m.vDeg = -m.vDeg;
+          m.offsetDeg = Math.max(m.baseOffset - 42, Math.min(m.baseOffset + 42, m.offsetDeg));
+        }
+        if (m.distanceM > m.maxM || m.distanceM < m.minM) {
+          m.vM = -m.vM;
+          m.distanceM = Math.max(m.minM, Math.min(m.maxM, m.distanceM));
+        }
+        // Now and then change pace or heading so the walk looks alive.
+        if (Math.random() < 0.04) {
+          m.vDeg = (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 14);
+          m.vM = (Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random() * 1.6);
+        }
+        next[bot.id] = { offsetDeg: m.offsetDeg, distanceM: m.distanceM };
+      }
+      setBotPos(next);
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [isMulti]);
+
+  // Practice loot crates: seed one of each item, then keep a few on the field.
+  useEffect(() => {
+    if (isMulti || spawnHeading === null || lootSeededRef.current) return;
+    lootSeededRef.current = true;
+    const base = spawnHeading;
+    const make = (item: LootItem): SoloLoot => ({
+      id: `solo-loot-${++soloLootSeq.current}`,
+      item,
+      blaster: item === 'gun' ? pickRandomBlasterId() : undefined,
+      amount: item === 'cash' ? CASH_VALUES[Math.floor(Math.random() * CASH_VALUES.length)] : undefined,
+      bearing: normalizeBearing(base + (-62 + Math.random() * 124)),
+      distanceM: Math.round((8 + Math.random() * 17) * 10) / 10,
+      expiresAt: Date.now() + LOOT_TTL_MS,
+    });
+    setSoloLoot([...LOOT_ITEM_IDS].map((item) => make(item as LootItem)));
+    const timer = window.setInterval(() => {
+      setSoloLoot((current) => {
+        const now = Date.now();
+        const alive = current.filter((loot) => loot.expiresAt > now);
+        if (alive.length >= LOOT_INITIAL) return alive;
+        const item = LOOT_ITEM_IDS[Math.floor(Math.random() * LOOT_ITEM_IDS.length)] as LootItem;
+        return [...alive, make(item)];
+      });
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [isMulti, spawnHeading]);
+
   // Tick the respawn countdown while waiting.
   useEffect(() => {
     if (me.respawnAt === null) return;
@@ -665,19 +914,20 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     return () => window.clearInterval(timer);
   }, [me.respawnAt]);
 
-  // Tick while dropped guns lie on the field so expired ones fade out.
+  // Tick while dropped guns or loot lie on the field so expired ones fade out.
   useEffect(() => {
-    if (drops.length === 0 && soloDrops.length === 0) return;
+    if (drops.length === 0 && soloDrops.length === 0 && lootList.length === 0 && soloLoot.length === 0) return;
     setNowTick(Date.now());
     const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [drops.length, soloDrops.length]);
+  }, [drops.length, soloDrops.length, lootList.length, soloLoot.length]);
 
   const targets = useMemo<Target[]>(() => {
     if (!isMulti) {
       const base = spawnHeading ?? 0;
       return BOT_DEFS.map((bot) => {
         const stat = botStats[bot.id] ?? { hp: HP_MAX, alive: true, score: 0, respawnAt: null };
+        const pos = botPos[bot.id] ?? { offsetDeg: bot.offsetDeg, distanceM: bot.distanceM };
         return {
           id: bot.id,
           name: bot.name,
@@ -686,8 +936,8 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           hp: stat.hp,
           alive: stat.alive,
           score: stat.score,
-          distanceM: bot.distanceM,
-          bearing: normalizeBearing(base + bot.offsetDeg),
+          distanceM: pos.distanceM,
+          bearing: normalizeBearing(base + pos.offsetDeg),
           respawnAt: stat.respawnAt,
         };
       });
@@ -713,20 +963,24 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         respawnAt: null,
       };
     });
-  }, [isMulti, botStats, spawnHeading, players, myPos]);
+  }, [isMulti, botStats, botPos, spawnHeading, players, myPos]);
 
   const compassReady = compass.status === 'ready';
   const viewHeading = normalizeBearing((compassReady ? compass.heading : 0) + panOffset);
 
+  const scopeZoom = gun.scope > 0 ? gun.scope : hasScopeLoot ? 2 : 0;
+  const viewFov = scoped && scopeZoom > 0 ? FOV_DEG / scopeZoom : FOV_DEG;
+  const pickupRange = bag ? BAG_PICKUP_RANGE_M : PICKUP_RANGE_M;
+
   // Put targets in camera view by bearing, with simple lane spreading.
   const markers = useMemo(() => {
-    const halfTan = Math.tan(((FOV_DEG / 2) * Math.PI) / 180);
+    const halfTan = Math.tan(((viewFov / 2) * Math.PI) / 180);
     const items: { target: Target; rel: number; x: number }[] = [];
 
     for (const target of targets) {
       if (target.bearing === null) continue;
       const rel = angleDelta(viewHeading, target.bearing);
-      if (Math.abs(rel) > FOV_DEG / 2) continue;
+      if (Math.abs(rel) > viewFov / 2) continue;
       const rawX = 50 + (Math.tan((rel * Math.PI) / 180) / halfTan) * 43;
       items.push({ target, rel, x: Math.min(93, Math.max(7, rawX)) });
     }
@@ -741,7 +995,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     });
     laidOut.sort((a, b) => a.rel - b.rel);
     return laidOut;
-  }, [targets, viewHeading]);
+  }, [targets, viewHeading, viewFov]);
 
   // Dropped guns on the field, nearest first. Practice drops use fixed bearings.
   const dropViews = useMemo<DropView[]>(() => {
@@ -763,12 +1017,12 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
 
   // Put dropped guns in camera view below the player markers.
   const dropMarkers = useMemo(() => {
-    const halfTan = Math.tan(((FOV_DEG / 2) * Math.PI) / 180);
+    const halfTan = Math.tan(((viewFov / 2) * Math.PI) / 180);
     const items: { drop: DropView; x: number }[] = [];
     for (const drop of dropViews) {
       if (drop.bearing === null) continue;
       const rel = angleDelta(viewHeading, drop.bearing);
-      if (Math.abs(rel) > FOV_DEG / 2) continue;
+      if (Math.abs(rel) > viewFov / 2) continue;
       const rawX = 50 + (Math.tan((rel * Math.PI) / 180) / halfTan) * 43;
       items.push({ drop, x: Math.min(93, Math.max(7, rawX)) });
     }
@@ -780,7 +1034,62 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       laneLastX[lane] = item.x;
       return { ...item, top: DROP_LANES[Math.min(lane, DROP_LANES.length - 1)] };
     });
-  }, [dropViews, viewHeading]);
+  }, [dropViews, viewHeading, viewFov]);
+
+  // Loot crates on the field (practice crates use local bearings).
+  const lootViews = useMemo<LootView[]>(() => {
+    const items: LootView[] = isMulti
+      ? lootList.map((loot) => {
+          let distanceM: number | null = null;
+          let bearing: number | null = null;
+          if (myPos) {
+            distanceM = haversineMeters(myPos, { lat: loot.lat, lng: loot.lng });
+            bearing = bearingDegrees(myPos, { lat: loot.lat, lng: loot.lng });
+          }
+          return {
+            id: loot.id,
+            item: loot.item,
+            blaster: loot.blaster,
+            amount: loot.amount,
+            distanceM,
+            bearing,
+            expiresAt: loot.expiresAt,
+          };
+        })
+      : soloLoot.map((loot) => ({
+          id: loot.id,
+          item: loot.item,
+          blaster: loot.blaster,
+          amount: loot.amount,
+          distanceM: loot.distanceM,
+          bearing: loot.bearing,
+          expiresAt: loot.expiresAt,
+        }));
+    return items
+      .filter((loot) => loot.expiresAt > nowTick)
+      .sort((a, b) => (a.distanceM ?? Infinity) - (b.distanceM ?? Infinity));
+  }, [isMulti, lootList, soloLoot, myPos, nowTick]);
+
+  // Put loot crates in camera view above the dropped guns.
+  const lootMarkers = useMemo(() => {
+    const halfTan = Math.tan(((viewFov / 2) * Math.PI) / 180);
+    const items: { loot: LootView; x: number }[] = [];
+    for (const loot of lootViews) {
+      if (loot.bearing === null) continue;
+      const rel = angleDelta(viewHeading, loot.bearing);
+      if (Math.abs(rel) > viewFov / 2) continue;
+      const rawX = 50 + (Math.tan((rel * Math.PI) / 180) / halfTan) * 43;
+      items.push({ loot, x: Math.min(93, Math.max(7, rawX)) });
+    }
+    items.sort((a, b) => a.x - b.x);
+    const laneLastX: number[] = [];
+    return items.map((item) => {
+      let lane = 0;
+      while (lane < laneLastX.length && item.x - laneLastX[lane] < 22) lane += 1;
+      laneLastX[lane] = item.x;
+      return { ...item, top: LOOT_LANES[Math.min(lane, LOOT_LANES.length - 1)] };
+    });
+  }, [lootViews, viewHeading, viewFov]);
 
   const rangeLimit = gun.rangeM + GPS_TOLERANCE_M;
 
@@ -791,7 +1100,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     for (const target of targets) {
       if (!target.alive || target.bearing === null || target.distanceM === null) continue;
       const rel = angleDelta(viewHeading, target.bearing);
-      if (Math.abs(rel) > FOV_DEG / 2) continue;
+      if (Math.abs(rel) > viewFov / 2) continue;
       if (target.distanceM > limit) continue;
       const absRel = Math.abs(rel);
       if (absRel < bestAngle) {
@@ -800,7 +1109,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       }
     }
     return best;
-  }, [targets, viewHeading, gun.rangeM]);
+  }, [targets, viewHeading, viewFov, gun.rangeM]);
 
   const nearbyTargets = useMemo(() => {
     return [...targets].sort((a, b) => {
@@ -881,11 +1190,11 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       );
       return;
     }
-    if (drop.distanceM > PICKUP_RANGE_M) {
+    if (drop.distanceM > pickupRange) {
       showFeedback(
         'miss',
         'TOO FAR TO PICK UP',
-        `${dropGun.name} · ${formatDistance(drop.distanceM)} away · get within ${formatDistance(PICKUP_RANGE_M)}`,
+        `${dropGun.name} · ${formatDistance(drop.distanceM)} away · get within ${formatDistance(pickupRange)}`,
       );
       return;
     }
@@ -905,6 +1214,50 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return;
     }
     sendJson({ type: 'pickup', dropId: drop.id });
+  };
+
+  const pickupLoot = (loot: LootView) => {
+    if (!me.alive) {
+      showToast('You are down — wait to respawn', 'danger');
+      return;
+    }
+    const name = lootName(loot.item, loot.blaster, loot.amount);
+    if (loot.distanceM === null) {
+      showFeedback(
+        'miss',
+        isMulti ? 'WAITING FOR GPS' : 'NO LOOT DATA',
+        isMulti ? 'Allow location to take loot crates' : 'Try again',
+      );
+      return;
+    }
+    if (loot.distanceM > pickupRange) {
+      showFeedback(
+        'miss',
+        'TOO FAR TO PICK UP',
+        `${name} · ${formatDistance(loot.distanceM)} away · get within ${formatDistance(pickupRange)}`,
+      );
+      return;
+    }
+
+    if (!isMulti) {
+      setSoloLoot((current) => current.filter((item) => item.id !== loot.id));
+      applyLoot(loot.item, loot.blaster, loot.amount);
+      setSheet(null);
+      return;
+    }
+
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN || conn !== 'online') {
+      showToast('Reconnecting to the room — try again in a moment', 'danger');
+      return;
+    }
+    sendJson({ type: 'pickup-loot', lootId: loot.id });
+  };
+
+  const toggleScope = () => {
+    if (scopeZoom <= 0) return;
+    setScoped((value) => !value);
+    playDry();
   };
 
   const fireAt = (target: Target) => {
@@ -1067,7 +1420,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     if (Math.abs(dx) > 6) drag.moved = true;
     if (!drag.moved) return;
     const width = sceneRef.current?.clientWidth || window.innerWidth;
-    setPanOffset(drag.startPan - (dx / width) * FOV_DEG);
+    setPanOffset(drag.startPan - (dx / width) * viewFov);
   };
 
   const onScenePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1130,7 +1483,11 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
 
   return (
     <div className="game">
-      <div className="camera-layer" aria-hidden="true">
+      <div
+        className={`camera-layer ${scoped ? 'scoped' : ''}`}
+        style={{ '--zoom': scopeZoom } as CSSProperties}
+        aria-hidden="true"
+      >
         <video ref={videoRef} className="camera-feed" autoPlay playsInline muted />
         {cameraState !== 'on' && <div className="camera-fallback" />}
         <div className="scene-shade" />
@@ -1185,7 +1542,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         {me.alive &&
           dropMarkers.map(({ drop, x, top }) => {
             const dropGun = getBlaster(drop.blaster);
-            const canPick = drop.distanceM !== null && drop.distanceM <= PICKUP_RANGE_M;
+            const canPick = drop.distanceM !== null && drop.distanceM <= pickupRange;
             return (
               <button
                 key={drop.id}
@@ -1209,6 +1566,44 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             );
           })}
 
+        {me.alive &&
+          lootMarkers.map(({ loot, x, top }) => {
+            const canPick = loot.distanceM !== null && loot.distanceM <= pickupRange;
+            const color = lootColor(loot.item);
+            const LootIcon =
+              loot.item === 'gun'
+                ? GunIcon
+                : loot.item === 'cash'
+                  ? CashIcon
+                  : loot.item === 'bullets'
+                    ? AmmoIcon
+                    : loot.item === 'scope'
+                      ? ScopeIcon
+                      : BagIcon;
+            const title = loot.item === 'gun' ? `${getBlaster(loot.blaster ?? 'pistol').short} GUN` : lootLabel(loot.item);
+            return (
+              <button
+                key={loot.id}
+                type="button"
+                className={`marker drop-marker loot-marker ${canPick ? 'in' : 'out'}`}
+                style={{ left: `${x}%`, top: `${top}%`, '--gun': color } as CSSProperties}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => pickupLoot(loot)}
+                aria-label={`${lootName(loot.item, loot.blaster, loot.amount)} crate, ${formatDistance(
+                  loot.distanceM,
+                )} away. ${canPick ? 'Tap to take.' : 'Too far to take.'}`}
+              >
+                <span className="marker-reticle drop-reticle loot-reticle">
+                  <LootIcon />
+                </span>
+                <span className="marker-name">{title}</span>
+                <span className="marker-dist">
+                  {canPick ? `TAKE · ${formatDistance(loot.distanceM)}` : formatDistance(loot.distanceM)}
+                </span>
+              </button>
+            );
+          })}
+
         {showEmptyRoom && (
           <div className="empty-hint" onPointerDown={(event) => event.stopPropagation()}>
             <span className="eyebrow">NOBODY HERE YET</span>
@@ -1224,6 +1619,14 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         {me.alive && (
           <div key={hitPulse} className={`crosshair ${hitPulse > 0 ? 'pulse' : ''}`} aria-hidden="true">
             <CrosshairIcon />
+          </div>
+        )}
+
+        {me.alive && scoped && scopeZoom > 0 && (
+          <div className="scope-overlay" aria-hidden="true">
+            <span className="scope-line h" />
+            <span className="scope-line v" />
+            <span className="scope-readout">SCOPE ×{scopeZoom}</span>
           </div>
         )}
       </div>
@@ -1301,6 +1704,12 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
               <span>SCORE</span>
             </div>
 
+            <div className="score-chip cash-chip">
+              <CashIcon />
+              <strong>{cash}</strong>
+              <span>CASH</span>
+            </div>
+
             <div className="sensor-row">
               <span className={`sensor-chip ${gpsTone}`}>
                 <PinIcon />
@@ -1364,17 +1773,31 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             </span>
           </button>
 
-          <button
-            type="button"
-            ref={fireBtnRef}
-            className={`fire-btn ${cooling ? 'cooling' : ''}`}
-            onClick={onFire}
-            aria-label={`Fire ${gun.name}`}
-            aria-disabled={cooling || !me.alive}
-          >
-            <ReticleIcon className="fire-icon" />
-            <span className="fire-label">{cooling ? 'RELOAD' : 'FIRE'}</span>
-          </button>
+          <div className="fire-wrap">
+            {scopeZoom > 0 && me.alive && (
+              <button
+                type="button"
+                className={`scope-btn ${scoped ? 'on' : ''}`}
+                onClick={toggleScope}
+                aria-pressed={scoped}
+                aria-label={scoped ? 'Turn scope off' : `Look through scope, zoom ${scopeZoom} times`}
+              >
+                <ScopeIcon />
+                {scoped ? `×${scopeZoom}` : 'SCOPE'}
+              </button>
+            )}
+            <button
+              type="button"
+              ref={fireBtnRef}
+              className={`fire-btn ${cooling ? 'cooling' : ''}`}
+              onClick={onFire}
+              aria-label={`Fire ${gun.name}`}
+              aria-disabled={cooling || !me.alive}
+            >
+              <ReticleIcon className="fire-icon" />
+              <span className="fire-label">{cooling ? 'RELOAD' : 'FIRE'}</span>
+            </button>
+          </div>
 
           <button type="button" className="ctrl-side" onClick={() => setSheet('nearby')}>
             <span className="ctrl-kicker">NEARBY</span>
@@ -1424,6 +1847,21 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                   </button>
                 </div>
 
+                <div className="inv-row">
+                  <span className="inv-chip">
+                    <CashIcon /> CASH ${cash}
+                  </span>
+                  <span className="inv-chip">
+                    <AmmoIcon /> AMMO ×{ammo}
+                  </span>
+                  <span className={`inv-chip ${scopeZoom > 0 ? 'on' : ''}`}>
+                    <ScopeIcon /> {scopeZoom > 0 ? `SCOPE ×${scopeZoom}` : 'NO SCOPE'}
+                  </span>
+                  <span className={`inv-chip ${bag ? 'on' : ''}`}>
+                    <BagIcon /> {bag ? `BAG ${pickupRange} m` : 'NO BAG'}
+                  </span>
+                </div>
+
                 <div className="blaster-list">
                   {BLASTERS.map((option) => {
                     const selected = option.id === blasterId;
@@ -1440,7 +1878,10 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                         <span className="blaster-main">
                           <strong>{option.name}</strong>
                           <span className="blaster-role">{option.role}</span>
-                          <span className="blaster-desc">{option.description}</span>
+                          <span className="blaster-desc">
+                            {option.scope > 0 ? `Scope ×${option.scope} zoom. ` : ''}
+                            {option.description}
+                          </span>
                         </span>
                         <span className="blaster-stats">
                           <span>
@@ -1494,6 +1935,85 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                   </div>
                 )}
 
+                <div className="inv-row">
+                  <span className="inv-chip">
+                    <CashIcon /> CASH ${cash}
+                  </span>
+                  <span className="inv-chip">
+                    <AmmoIcon /> AMMO ×{ammo}
+                  </span>
+                  <span className={`inv-chip ${scopeZoom > 0 ? 'on' : ''}`}>
+                    <ScopeIcon /> {scopeZoom > 0 ? `SCOPE ×${scopeZoom}` : 'NO SCOPE'}
+                  </span>
+                  <span className={`inv-chip ${bag ? 'on' : ''}`}>
+                    <BagIcon /> {bag ? `BAG ${pickupRange} m` : 'NO BAG'}
+                  </span>
+                </div>
+
+                {lootViews.length > 0 && (
+                  <div className="drop-section loot-section">
+                    <span className="eyebrow">LOOT CRATES · {lootViews.length}</span>
+                    <div className="nearby-list">
+                      {lootViews.map((loot) => {
+                        const color = lootColor(loot.item);
+                        const rel = loot.bearing !== null ? angleDelta(viewHeading, loot.bearing) : 0;
+                        const canPick = loot.distanceM !== null && loot.distanceM <= pickupRange;
+                        return (
+                          <div
+                            key={loot.id}
+                            className="nearby-row drop-row loot-row"
+                            style={{ '--gun': color } as CSSProperties}
+                          >
+                            <div className="nearby-main">
+                              <div className="nearby-title">
+                                <strong className="drop-gun-name">
+                                  {lootName(loot.item, loot.blaster, loot.amount)}
+                                </strong>
+                                <span className="nearby-gun">{lootLabel(loot.item)}</span>
+                              </div>
+                              <div className="nearby-meta">
+                                <span className="dist">{formatDistance(loot.distanceM)}</span>
+                                <span className={`nearby-status ${canPick ? 'in' : ''}`}>
+                                  {loot.distanceM === null
+                                    ? isMulti
+                                      ? 'NO GPS FIX'
+                                      : 'NO DATA'
+                                    : canPick
+                                      ? 'IN PICKUP REACH'
+                                      : `GET WITHIN ${formatDistance(pickupRange)}`}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="drop-actions">
+                              <button
+                                type="button"
+                                className="look-btn"
+                                disabled={loot.bearing === null}
+                                onClick={() => {
+                                  if (loot.bearing !== null) lookAt(loot.bearing);
+                                }}
+                              >
+                                <span className="look-arrow" style={{ transform: `rotate(${rel}deg)` }}>
+                                  <ArrowUpIcon />
+                                </span>
+                                LOOK
+                              </button>
+                              <button
+                                type="button"
+                                className="pickup-btn"
+                                disabled={!me.alive}
+                                onClick={() => pickupLoot(loot)}
+                              >
+                                TAKE
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {dropViews.length > 0 && (
                   <div className="drop-section">
                     <span className="eyebrow">DROPPED GUNS · {dropViews.length}</span>
@@ -1501,7 +2021,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                       {dropViews.map((drop) => {
                         const dropGun = getBlaster(drop.blaster);
                         const rel = drop.bearing !== null ? angleDelta(viewHeading, drop.bearing) : 0;
-                        const canPick = drop.distanceM !== null && drop.distanceM <= PICKUP_RANGE_M;
+                        const canPick = drop.distanceM !== null && drop.distanceM <= pickupRange;
                         return (
                           <div
                             key={drop.id}
@@ -1520,9 +2040,9 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                                     ? isMulti
                                       ? 'NO GPS FIX'
                                       : 'NO DATA'
-                                    : canPick
+                                                                          : canPick
                                       ? 'IN PICKUP REACH'
-                                      : `GET WITHIN ${formatDistance(PICKUP_RANGE_M)}`}
+                                      : `GET WITHIN ${formatDistance(pickupRange)}`}
                                 </span>
                               </div>
                             </div>

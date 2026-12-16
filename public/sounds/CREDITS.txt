@@ -1,0 +1,13 @@
+Real gunshot sounds in this folder come from:
+
+"Gunshot Sounds" by Tabasco (Vincent Sevedge), OpenGameArt.org
+https://opengameart.org/content/gunshot-sounds
+License: Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+
+Each file was cut to one shot, mixed to mono, normalised and faded out.
+  pistol.wav  from cz.wav
+  smg.wav     from sks.wav
+  rifle.wav   from sks.wav
+  shotgun.wav from shotty.wav
+  sniper.wav  from mosin.wav

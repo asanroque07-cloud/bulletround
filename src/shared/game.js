@@ -12,6 +12,7 @@
  * @property {number} damage
  * @property {number} rangeM
  * @property {number} fireMs
+ * @property {number} scope Zoom factor. 0 means the blaster has no scope.
  * @property {string} color
  * @property {string} description
  */
@@ -21,7 +22,34 @@ export const RESPAWN_MS = 3000;
 export const GPS_TOLERANCE_M = 10;
 export const FOV_DEG = 68;
 export const PICKUP_RANGE_M = 20;
+export const BAG_PICKUP_RANGE_M = 35;
 export const DROP_TTL_MS = 60000;
+export const LOOT_TTL_MS = 90000;
+export const LOOT_MAX = 8;
+export const LOOT_INITIAL = 4;
+
+/** Loot item types found in loot crates on the field. */
+export const LOOT_ITEM_IDS = Object.freeze(['gun', 'cash', 'bullets', 'scope', 'bag']);
+
+/** @type {Record<string, { label: string, color: string }>} */
+export const LOOT_META = Object.freeze({
+  gun: { label: 'GUN', color: '#ffb347' },
+  cash: { label: 'CASH', color: '#ffd24a' },
+  bullets: { label: 'AMMO', color: '#48e5ff' },
+  scope: { label: 'SCOPE', color: '#d9a7ff' },
+  bag: { label: 'BAG', color: '#ff9f43' },
+});
+
+/** Cash amounts a loot crate can hold. */
+export const CASH_VALUES = Object.freeze([50, 100, 150, 250]);
+
+/**
+ * @param {unknown} item
+ * @returns {boolean}
+ */
+export function isLootItem(item) {
+  return typeof item === 'string' && LOOT_ITEM_IDS.includes(item);
+}
 
 /** @type {readonly Blaster[]} */
 export const BLASTERS = Object.freeze([
@@ -33,6 +61,7 @@ export const BLASTERS = Object.freeze([
     damage: 20,
     rangeM: 40,
     fireMs: 550,
+    scope: 0,
     color: '#c8ff3d',
     description: 'Steady shots for close and mid range. A good first pick.',
   },
@@ -44,6 +73,7 @@ export const BLASTERS = Object.freeze([
     damage: 9,
     rangeM: 30,
     fireMs: 140,
+    scope: 0,
     color: '#48e5ff',
     description: 'Small hits, very fast fire. Hold your aim on the target.',
   },
@@ -55,6 +85,7 @@ export const BLASTERS = Object.freeze([
     damage: 30,
     rangeM: 150,
     fireMs: 850,
+    scope: 2,
     color: '#ffb347',
     description: 'Strong hits. Reaches across a street or a field.',
   },
@@ -66,6 +97,7 @@ export const BLASTERS = Object.freeze([
     damage: 48,
     rangeM: 20,
     fireMs: 1300,
+    scope: 0,
     color: '#ff7d6b',
     description: 'Heavy damage. Works only when the target is close.',
   },
@@ -77,6 +109,7 @@ export const BLASTERS = Object.freeze([
     damage: 65,
     rangeM: 1500,
     fireMs: 1800,
+    scope: 4,
     color: '#d9a7ff',
     description: 'Huge damage up to 1.5 km. Slow to reload.',
   },
@@ -110,6 +143,28 @@ export function getBlaster(id) {
  * @param {unknown} value
  * @returns {string}
  */
+/**
+ * Move a point by meters along a compass bearing.
+ * @param {{ lat: number, lng: number }} origin
+ * @param {number} bearingDeg
+ * @param {number} meters
+ * @returns {{ lat: number, lng: number }}
+ */
+export function offsetLatLng(origin, bearingDeg, meters) {
+  const toRad = Math.PI / 180;
+  const rad = bearingDeg * toRad;
+  const dLat = (meters * Math.cos(rad)) / 111320;
+  const latRad = origin.lat * toRad;
+  const dLng = (meters * Math.sin(rad)) / (111320 * Math.max(0.05, Math.cos(latRad)));
+  let lat = origin.lat + dLat;
+  let lng = origin.lng + dLng;
+  if (lat > 90) lat = 90;
+  if (lat < -90) lat = -90;
+  if (lng > 180) lng -= 360;
+  if (lng < -180) lng += 360;
+  return { lat, lng };
+}
+
 export function normalizeRoomCode(value) {
   return String(value ?? '')
     .toUpperCase()

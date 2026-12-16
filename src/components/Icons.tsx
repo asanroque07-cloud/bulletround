@@ -170,6 +170,55 @@ export function GunIcon(props: IconProps) {
   );
 }
 
+export function ScopeIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="4.5" opacity="0.55" />
+      <path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4" />
+      <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}
+
+export function CashIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+      <circle cx="12" cy="12" r="2.6" />
+      <path d="M6 9.5v5M18 9.5v5" opacity="0.6" />
+    </Icon>
+  );
+}
+
+export function AmmoIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M7 21V9l2-5 2 5v12H7ZM14 21V9l2-5 2 5v12h-4Z" />
+      <path d="M4 21h5M11 21h5" />
+    </Icon>
+  );
+}
+
+export function BagIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M5 9h14l-1 11H6L5 9Z" />
+      <path d="M9 9V7a3 3 0 0 1 6 0v2" />
+    </Icon>
+  );
+}
+
+export function CrateIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="3.5" y="7" width="17" height="13" rx="2" />
+      <path d="M3.5 11.5h17M10 7v13" />
+      <path d="M6.5 4.5h11" opacity="0.6" />
+    </Icon>
+  );
+}
+
 export function StarIcon(props: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>

@@ -33,6 +33,18 @@ export interface Drop {
   expiresAt: number;
 }
 
+export type LootItem = 'gun' | 'cash' | 'bullets' | 'scope' | 'bag';
+
+export interface Loot {
+  id: string;
+  item: LootItem;
+  blaster?: string;
+  amount?: number;
+  lat: number;
+  lng: number;
+  expiresAt: number;
+}
+
 export type TargetKind = 'player' | 'bot';
 
 export interface Target {
@@ -49,7 +61,14 @@ export interface Target {
 }
 
 export type ServerMessage =
-  | { type: 'welcome'; room: string; you: PlayerState; players: PlayerState[]; drops: Drop[] }
+  | {
+      type: 'welcome';
+      room: string;
+      you: PlayerState;
+      players: PlayerState[];
+      drops: Drop[];
+      loot: Loot[];
+    }
   | { type: 'player-joined'; player: PlayerState }
   | { type: 'player-left'; id: string }
   | { type: 'player-moved'; id: string; lat: number; lng: number }
@@ -81,7 +100,17 @@ export type ServerMessage =
   | { type: 'drop-created'; drop: Drop }
   | { type: 'drop-picked'; dropId: string; player: PlayerState }
   | { type: 'drop-removed'; dropId: string; reason: string }
-  | { type: 'pickup-miss'; dropId: string; reason: string; distanceM?: number; rangeM?: number }
+  | { type: 'pickup-miss'; dropId?: string; lootId?: string; reason: string; distanceM?: number; rangeM?: number }
+  | { type: 'loot-created'; loot: Loot }
+  | { type: 'loot-removed'; lootId: string; reason: string }
+  | {
+      type: 'loot-picked';
+      lootId: string;
+      player: PlayerState;
+      item: LootItem;
+      blaster?: string;
+      amount?: number;
+    }
   | { type: 'error'; code: string; message: string };
 
 export type ConnectionState = 'connecting' | 'online' | 'reconnecting';

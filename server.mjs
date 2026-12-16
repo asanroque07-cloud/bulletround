@@ -5,9 +5,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  BAG_PICKUP_RANGE_M,
+  BLASTERS,
+  CASH_VALUES,
   DROP_TTL_MS,
   GPS_TOLERANCE_M,
   HP_MAX,
+  LOOT_INITIAL,
+  LOOT_ITEM_IDS,
+  LOOT_MAX,
+  LOOT_TTL_MS,
   PICKUP_RANGE_M,
   RESPAWN_MS,
   getBlaster,
@@ -16,6 +23,7 @@ import {
   isValidLatLng,
   isValidRoomCode,
   normalizeRoomCode,
+  offsetLatLng,
   sanitizeName,
 } from './src/shared/game.js';
 
@@ -51,6 +59,21 @@ const rooms = new Map();
 /** Dropped guns per room: roomCode -> Map<dropId, Drop>. Also memory only. */
 const roomDrops = new Map();
 const MAX_DROPS_PER_ROOM = 12;
+/** Loot crates per room: roomCode -> Map<lootId, Loot>. Also memory only. */
+const roomLoot = new Map();
+
+function publicLoot(loot) {
+  const out = {
+    id: loot.id,
+    item: loot.item,
+    lat: loot.lat,
+    lng: loot.lng,
+    expiresAt: loot.expiresAt,
+  };
+  if (loot.blaster) out.blaster = loot.blaster;
+  if (loot.amount) out.amount = loot.amount;
+  return out;
+}
 
 function publicDrop(drop) {
   return {
@@ -160,6 +183,62 @@ function createDrop(roomCode, blaster, lat, lng) {
   return drop;
 }
 
+function clearRoomLoot(roomCode) {
+  const lootMap = roomLoot.get(roomCode);
+  if (!lootMap) return;
+  for (const loot of lootMap.values()) clearTimeout(loot.timer);
+  lootMap.clear();
+  roomLoot.delete(roomCode);
+}
+
+function removeLoot(roomCode, lootId, reason) {
+  const lootMap = roomLoot.get(roomCode);
+  const loot = lootMap?.get(lootId);
+  if (!loot) return null;
+  clearTimeout(loot.timer);
+  lootMap.delete(lootId);
+  if (lootMap.size === 0) roomLoot.delete(roomCode);
+  broadcast(roomCode, { type: 'loot-removed', lootId, reason });
+  return loot;
+}
+
+function makeLoot(roomCode, origin) {
+  const lootMap = roomLoot.get(roomCode) ?? new Map();
+  if (lootMap.size >= LOOT_MAX) return null;
+  const now = Date.now();
+  const item = LOOT_ITEM_IDS[Math.floor(Math.random() * LOOT_ITEM_IDS.length)];
+  const spot = offsetLatLng(origin, Math.random() * 360, 8 + Math.random() * 52);
+  const loot = {
+    id: `l-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    item,
+    lat: spot.lat,
+    lng: spot.lng,
+    expiresAt: now + LOOT_TTL_MS,
+    timer: null,
+  };
+  if (item === 'gun') loot.blaster = BLASTERS[Math.floor(Math.random() * BLASTERS.length)].id;
+  if (item === 'cash') loot.amount = CASH_VALUES[Math.floor(Math.random() * CASH_VALUES.length)];
+  loot.timer = setTimeout(() => removeLoot(roomCode, loot.id, 'expired'), LOOT_TTL_MS);
+  lootMap.set(loot.id, loot);
+  roomLoot.set(roomCode, lootMap);
+  broadcast(roomCode, { type: 'loot-created', loot: publicLoot(loot) });
+  return loot;
+}
+
+/** Spawn loot crates around players who have a GPS fix, until the room has `target` crates. */
+function fillRoomLoot(roomCode, target) {
+  const room = rooms.get(roomCode);
+  if (!room) return;
+  const positioned = [...room.values()].filter((p) => isValidLatLng(p.lat, p.lng));
+  if (positioned.length === 0) return;
+  let count = roomLoot.get(roomCode)?.size ?? 0;
+  while (count < target) {
+    const origin = positioned[Math.floor(Math.random() * positioned.length)];
+    if (!makeLoot(roomCode, { lat: origin.lat, lng: origin.lng })) break;
+    count += 1;
+  }
+}
+
 function leaveRoom(ws) {
   if (ws.replaced) return;
   const player = getPlayer(ws);
@@ -174,6 +253,7 @@ function leaveRoom(ws) {
   if (room.size === 0) {
     rooms.delete(roomCode);
     clearRoomDrops(roomCode);
+    clearRoomLoot(roomCode);
   }
 }
 
@@ -224,6 +304,7 @@ function handleJoin(ws, msg) {
     hp: HP_MAX,
     alive: true,
     score: 0,
+    bag: false,
     ws,
     lastShotAt: 0,
     respawnTimer: null,
@@ -242,8 +323,12 @@ function handleJoin(ws, msg) {
     drops: [...(roomDrops.get(roomCode)?.values() ?? [])]
       .filter((drop) => drop.expiresAt > Date.now())
       .map(publicDrop),
+    loot: [...(roomLoot.get(roomCode)?.values() ?? [])]
+      .filter((loot) => loot.expiresAt > Date.now())
+      .map(publicLoot),
   });
   broadcast(roomCode, { type: 'player-joined', player: publicPlayer(player) }, id);
+  fillRoomLoot(roomCode, LOOT_INITIAL);
 }
 
 function handleMove(ws, msg) {
@@ -253,6 +338,7 @@ function handleMove(ws, msg) {
   player.lat = msg.lat;
   player.lng = msg.lng;
   broadcast(ws.roomCode, { type: 'player-moved', id: player.id, lat: player.lat, lng: player.lng }, player.id);
+  fillRoomLoot(ws.roomCode, LOOT_INITIAL);
 }
 
 function handleSwitch(ws, msg) {
@@ -364,8 +450,9 @@ function handlePickup(ws, msg) {
     { lat: player.lat, lng: player.lng },
     { lat: drop.lat, lng: drop.lng },
   );
-  if (distanceM > PICKUP_RANGE_M) {
-    return deny('too_far', { distanceM, rangeM: PICKUP_RANGE_M });
+  const rangeM = player.bag ? BAG_PICKUP_RANGE_M : PICKUP_RANGE_M;
+  if (distanceM > rangeM) {
+    return deny('too_far', { distanceM, rangeM });
   }
 
   clearTimeout(drop.timer);
@@ -373,6 +460,48 @@ function handlePickup(ws, msg) {
   if (drops.size === 0) roomDrops.delete(roomCode);
   player.blaster = drop.blaster;
   broadcast(roomCode, { type: 'drop-picked', dropId, player: publicPlayer(player) });
+}
+
+function handlePickupLoot(ws, msg) {
+  const roomCode = ws.roomCode;
+  const player = getPlayer(ws);
+  if (!player) return;
+  const lootId = typeof msg.lootId === 'string' ? msg.lootId.slice(0, 64) : '';
+  if (!lootId) return;
+
+  const deny = (reason, extra = {}) => {
+    send(ws, { type: 'pickup-miss', lootId, reason, ...extra });
+  };
+
+  if (!player.alive) return deny('you_down');
+  const lootMap = roomLoot.get(roomCode);
+  const loot = lootMap?.get(lootId);
+  if (!loot || loot.expiresAt <= Date.now()) return deny('no_drop');
+  if (!isValidLatLng(player.lat, player.lng)) return deny('no_location');
+
+  const distanceM = haversineMeters(
+    { lat: player.lat, lng: player.lng },
+    { lat: loot.lat, lng: loot.lng },
+  );
+  const rangeM = player.bag ? BAG_PICKUP_RANGE_M : PICKUP_RANGE_M;
+  if (distanceM > rangeM) {
+    return deny('too_far', { distanceM, rangeM });
+  }
+
+  clearTimeout(loot.timer);
+  lootMap.delete(lootId);
+  if (lootMap.size === 0) roomLoot.delete(roomCode);
+
+  if (loot.item === 'gun' && isBlasterId(loot.blaster)) player.blaster = loot.blaster;
+  if (loot.item === 'bag') player.bag = true;
+  broadcast(roomCode, {
+    type: 'loot-picked',
+    lootId,
+    player: publicPlayer(player),
+    item: loot.item,
+    blaster: loot.blaster,
+    amount: loot.amount,
+  });
 }
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
@@ -406,6 +535,8 @@ wss.on('connection', (ws) => {
       handleShoot(ws, msg);
     } else if (msg.type === 'pickup') {
       handlePickup(ws, msg);
+    } else if (msg.type === 'pickup-loot') {
+      handlePickupLoot(ws, msg);
     }
   });
 
@@ -428,7 +559,19 @@ const heartbeat = setInterval(() => {
   }
 }, 30000);
 
-wss.on('close', () => clearInterval(heartbeat));
+const lootTicker = setInterval(() => {
+  for (const [roomCode, room] of rooms) {
+    const positioned = [...room.values()].filter((p) => isValidLatLng(p.lat, p.lng));
+    if (positioned.length === 0) continue;
+    const count = roomLoot.get(roomCode)?.size ?? 0;
+    if (count < LOOT_MAX) fillRoomLoot(roomCode, count + 1);
+  }
+}, 8000);
+
+wss.on('close', () => {
+  clearInterval(heartbeat);
+  clearInterval(lootTicker);
+});
 
 let vite = null;
 

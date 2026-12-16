@@ -1,6 +1,7 @@
 /**
- * Small Web Audio sound kit for BulletRound.
- * No audio files: every sound is made from short tones and noise bursts.
+ * Sound kit for BulletRound.
+ * Gunshots use real CC0/CC-BY recordings from /public/sounds (see CREDITS.txt).
+ * Hits, pickups and alerts are made from short Web Audio tones and noise.
  */
 
 const MUTE_KEY = 'bulletround.muted';
@@ -9,6 +10,17 @@ let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let noiseBuffer: AudioBuffer | null = null;
 let mutedCache: boolean | null = null;
+
+const SAMPLE_URLS: Record<string, string> = {
+  pistol: '/sounds/pistol.wav',
+  smg: '/sounds/smg.wav',
+  rifle: '/sounds/rifle.wav',
+  shotgun: '/sounds/shotgun.wav',
+  sniper: '/sounds/sniper.wav',
+};
+
+const sampleBuffers: Record<string, AudioBuffer> = {};
+const samplePromises: Record<string, Promise<AudioBuffer | null>> = {};
 
 function isMuted(): boolean {
   if (mutedCache === null) {
@@ -58,11 +70,42 @@ function getCtx(): AudioContext | null {
   return ctx;
 }
 
+function loadSample(c: AudioContext, id: string): Promise<AudioBuffer | null> {
+  const url = SAMPLE_URLS[id];
+  if (!url) return Promise.resolve(null);
+  const ready = sampleBuffers[id] as AudioBuffer | undefined;
+  if (ready) return Promise.resolve(ready);
+  const loading = samplePromises[id] as Promise<AudioBuffer | null> | undefined;
+  if (loading) return loading;
+
+  const promise = fetch(url)
+    .then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.arrayBuffer();
+    })
+    .then((data) => c.decodeAudioData(data))
+    .then((buffer) => {
+      sampleBuffers[id] = buffer;
+      return buffer;
+    })
+    .catch(() => null);
+  samplePromises[id] = promise;
+  return promise;
+}
+
+/** Start loading the real gunshot files. Call after the first tap. */
+export function preloadShots(): void {
+  const c = getCtx();
+  if (!c) return;
+  for (const id of Object.keys(SAMPLE_URLS)) void loadSample(c, id);
+}
+
 /** Call from a tap or click so phones allow sound to start. */
 export function unlockAudio(): void {
   const c = getCtx();
   if (!c) return;
   if (c.state === 'suspended') void c.resume().catch(() => undefined);
+  preloadShots();
 }
 
 function output(c: AudioContext): AudioNode {
@@ -133,6 +176,18 @@ function noise(c: AudioContext, o: NoiseOptions): void {
   src.stop(end + 0.03);
 }
 
+function playSample(c: AudioContext, buffer: AudioBuffer, gainValue: number): void {
+  const src = c.createBufferSource();
+  src.buffer = buffer;
+  // Small random pitch shift so repeated shots do not sound the same.
+  src.playbackRate.value = 0.97 + Math.random() * 0.06;
+  const amp = c.createGain();
+  amp.gain.value = gainValue;
+  src.connect(amp);
+  amp.connect(output(c));
+  src.start();
+}
+
 interface ShotSpec {
   type: OscillatorType;
   from: number;
@@ -144,6 +199,7 @@ interface ShotSpec {
   noiseTo: number;
 }
 
+// Fallback only: used when the real recording has not loaded yet.
 const SHOT_SPECS: Record<string, ShotSpec> = {
   pistol: { type: 'triangle', from: 760, to: 190, duration: 0.14, gain: 0.42, noiseGain: 0.16, noiseFrom: 3200, noiseTo: 800 },
   smg: { type: 'square', from: 980, to: 340, duration: 0.07, gain: 0.24, noiseGain: 0.14, noiseFrom: 4200, noiseTo: 1200 },
@@ -152,10 +208,27 @@ const SHOT_SPECS: Record<string, ShotSpec> = {
   sniper: { type: 'sawtooth', from: 300, to: 60, duration: 0.5, gain: 0.5, noiseGain: 0.3, noiseFrom: 2400, noiseTo: 140 },
 };
 
+const SAMPLE_GAIN: Record<string, number> = {
+  pistol: 0.7,
+  smg: 0.55,
+  rifle: 0.75,
+  shotgun: 0.85,
+  sniper: 0.9,
+};
+
 export function playShot(blasterId: string): void {
   if (isMuted()) return;
   const c = getCtx();
   if (!c) return;
+
+  const buffer = sampleBuffers[blasterId];
+  if (buffer) {
+    playSample(c, buffer, SAMPLE_GAIN[blasterId] ?? 0.7);
+    return;
+  }
+
+  // Start loading the real recording, and use the synth sound until it is ready.
+  void loadSample(c, blasterId);
   const spec = SHOT_SPECS[blasterId] ?? SHOT_SPECS.pistol;
   tone(c, { type: spec.type, from: spec.from, to: spec.to, duration: spec.duration, gain: spec.gain });
   noise(c, { duration: spec.duration + 0.03, gain: spec.noiseGain, from: spec.noiseFrom, to: spec.noiseTo });
@@ -199,6 +272,14 @@ export function playPickup(): void {
   if (!c) return;
   tone(c, { type: 'sine', from: 520, to: 720, duration: 0.09, gain: 0.3 });
   tone(c, { type: 'sine', from: 760, to: 1120, duration: 0.14, gain: 0.3, delay: 0.09 });
+}
+
+export function playCash(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  tone(c, { type: 'triangle', from: 1320, to: 1760, duration: 0.07, gain: 0.26 });
+  tone(c, { type: 'triangle', from: 1760, to: 2340, duration: 0.12, gain: 0.24, delay: 0.07 });
 }
 
 export function playDry(): void {

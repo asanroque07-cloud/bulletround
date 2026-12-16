@@ -9,19 +9,27 @@ shows on their phone in real time.
 - **Camera view** - live rear camera feed, with a sensor-only fallback if the camera is blocked.
 - **Full screen and slim HUD** - the game asks for full screen when play starts, and has a full
   screen button in the top bar. The bars stay small so the camera view is not blocked.
-- **Sound and motion** - shots, hits, kills, hurt, pickups, and reloads have sounds made in the
-  browser, with no audio files. The view kicks on each shot, shakes when you are hit, and the
-  crosshair, hit text, dropped guns, and respawn count have short animations. Tap the speaker
-  button to mute.
+- **Real gun sounds and motion** - each blaster plays a real gunshot recording (CC BY 3.0, see
+  `public/sounds/CREDITS.txt`), with a browser-made fallback if the file does not load. Hits,
+  kills, hurt, pickups, and reloads use short sounds made in the browser. The view kicks on each
+  shot, shakes when you are hit, and the crosshair, hit text, dropped guns, and respawn count have
+  short animations. Tap the speaker button to mute.
 - **Nearby players** - GPS gives each player's distance in meters or kilometers. The compass places
   them left or right in the camera view. You can also drag the scene to look around.
-- **Five blasters** - Pulse Pistol, Rapid SMG, Pulse Rifle, Scatter Shot, and Longshot (up to 1.5 km).
+- **Five blasters with scopes** - Pulse Pistol, Rapid SMG, Pulse Rifle (scope x2), Scatter Shot, and
+  Longshot (scope x4, up to 1.5 km). Tap **SCOPE** above the FIRE button to zoom the camera view and
+  narrow the aim area. Tap it again to zoom out.
 - **Realtime damage** - a built-in WebSocket server checks range and cooldown, lowers the target's
   HP, and sends the hit to both phones. At 0 HP the player is down and respawns after 3 seconds.
 - **Dropped guns** - when a player or practice target is downed, their blaster drops on the field for
   60 seconds. Walk within 20 m and tap the drop in the camera view, or use **NEARBY** and tap
   **PICK UP**, to equip it.
-- **Practice solo** - five simulated targets at fixed distances, so one phone can play without GPS.
+- **Loot crates** - crates lie on the field and hold a gun, cash, ammo, a scope, or a loot bag. Get
+  within 20 m and tap the crate (or use **NEARBY** and tap **TAKE**). Cash adds to your cash total,
+  ammo reloads your blaster at once, a scope lets any gun zoom x2, and a loot bag raises pickup reach
+  to 35 m. Crates expire after 90 seconds and new ones appear.
+- **Practice solo** - five simulated targets that walk around, so their distance and direction keep
+  changing. One phone can play without GPS.
 
 ## Run it
 
@@ -60,8 +68,9 @@ turn. If the compass is missing, drag the scene or use **LOOK**.
 ## Rules
 
 - HP starts at 100. A downed player respawns after 3 seconds and gets 1 point for the shooter.
-- A downed player drops their blaster where they fall. Any alive player within 20 m can pick it up.
-  Dropped guns disappear after 60 seconds.
+- A downed player drops their blaster where they fall. Any alive player within 20 m can pick it up
+  (35 m with a loot bag). Dropped guns disappear after 60 seconds.
+- Loot crates spawn around players who have a GPS fix. The same pickup reach rule applies.
 - Range has a 10 m tolerance for GPS error. Blasters and values are defined in
   `src/shared/game.js`.
 - Room codes are 2 to 8 letters or numbers. Only players in the same room can see or shoot each other.

@@ -576,6 +576,18 @@ input:focus-visible {
   height: 100%;
   object-fit: cover;
   opacity: 0.94;
+  transform-origin: 50% 42%;
+  transition: transform 0.25s ease;
+}
+
+.camera-layer.scoped .camera-feed,
+.camera-layer.scoped .camera-fallback {
+  transform: scale(var(--zoom, 2));
+}
+
+.camera-layer.scoped .camera-fallback {
+  transition: transform 0.25s ease;
+  transform-origin: 50% 42%;
 }
 
 .camera-fallback {
@@ -909,6 +921,59 @@ input:focus-visible {
   font-weight: 800;
 }
 
+.marker.loot-marker .marker-name {
+  color: var(--gun, #ffd24a);
+}
+
+.scope-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 50% 42%,
+    transparent 0,
+    transparent 21%,
+    rgba(2, 6, 6, 0.55) 30%,
+    rgba(2, 6, 6, 0.96) 52%
+  );
+}
+
+.scope-line {
+  position: absolute;
+  background: rgba(200, 255, 61, 0.35);
+}
+
+.scope-line.h {
+  left: 0;
+  right: 0;
+  top: 42%;
+  height: 1px;
+}
+
+.scope-line.v {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+}
+
+.scope-readout {
+  position: absolute;
+  left: 50%;
+  top: calc(42% + 44px);
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(4, 10, 9, 0.78);
+  border: 1px solid rgba(217, 167, 255, 0.45);
+  color: #e8d2ff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
 .empty-hint {
   position: absolute;
   left: 50%;
@@ -1206,6 +1271,10 @@ input:focus-visible {
 .score-chip strong {
   font-size: 14px;
   color: var(--text);
+}
+
+.cash-chip svg {
+  color: #ffd24a;
 }
 
 .sensor-row {
@@ -1566,6 +1635,49 @@ input:focus-visible {
   color: var(--muted);
 }
 
+.fire-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+
+.scope-btn {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(217, 167, 255, 0.5);
+  background: rgba(8, 14, 12, 0.84);
+  color: #e8d2ff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.scope-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.scope-btn.on {
+  background: #d9a7ff;
+  color: #150a24;
+  border-color: transparent;
+  box-shadow: 0 0 16px rgba(217, 167, 255, 0.55);
+}
+
 .fire-btn {
   width: 76px;
   height: 76px;
@@ -1911,6 +2023,48 @@ input:focus-visible {
   margin-bottom: 12px;
 }
 
+.inv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.inv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #9fb0a6;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.inv-chip svg {
+  width: 12px;
+  height: 12px;
+}
+
+.inv-chip.on {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: #071006;
+  font-weight: 800;
+}
+
+.loot-row {
+  border-color: rgba(255, 210, 74, 0.28);
+}
+
+.loot-row .nearby-gun {
+  color: var(--gun, #ffd24a);
+}
+
 .drop-row {
   border-style: dashed;
   border-color: rgba(255, 255, 255, 0.2);
@@ -2136,6 +2290,12 @@ input:focus-visible {
   .fire-icon {
     width: 26px;
     height: 26px;
+  }
+
+  .scope-btn {
+    bottom: calc(100% + 3px);
+    padding: 3px 7px;
+    font-size: 9px;
   }
 
   .toast {
