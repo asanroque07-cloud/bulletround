@@ -1,0 +1,231 @@
+/**
+ * Shared rules used by the browser game and the realtime server.
+ * Plain ESM JavaScript so Node can import it directly.
+ */
+
+/**
+ * @typedef {Object} Blaster
+ * @property {string} id
+ * @property {string} name
+ * @property {string} short
+ * @property {string} role
+ * @property {number} damage
+ * @property {number} rangeM
+ * @property {number} fireMs
+ * @property {string} color
+ * @property {string} description
+ */
+
+export const HP_MAX = 100;
+export const RESPAWN_MS = 3000;
+export const GPS_TOLERANCE_M = 10;
+export const FOV_DEG = 68;
+
+/** @type {readonly Blaster[]} */
+export const BLASTERS = Object.freeze([
+  {
+    id: 'pistol',
+    name: 'Pulse Pistol',
+    short: 'PISTOL',
+    role: 'BALANCED STARTER',
+    damage: 20,
+    rangeM: 40,
+    fireMs: 550,
+    color: '#c8ff3d',
+    description: 'Steady shots for close and mid range. A good first pick.',
+  },
+  {
+    id: 'smg',
+    name: 'Rapid SMG',
+    short: 'SMG',
+    role: 'RAPID FIRE',
+    damage: 9,
+    rangeM: 30,
+    fireMs: 140,
+    color: '#48e5ff',
+    description: 'Small hits, very fast fire. Hold your aim on the target.',
+  },
+  {
+    id: 'rifle',
+    name: 'Pulse Rifle',
+    short: 'RIFLE',
+    role: 'MID RANGE',
+    damage: 30,
+    rangeM: 150,
+    fireMs: 850,
+    color: '#ffb347',
+    description: 'Strong hits. Reaches across a street or a field.',
+  },
+  {
+    id: 'shotgun',
+    name: 'Scatter Shot',
+    short: 'SCATTER',
+    role: 'CLOSE QUARTERS',
+    damage: 48,
+    rangeM: 20,
+    fireMs: 1300,
+    color: '#ff7d6b',
+    description: 'Heavy damage. Works only when the target is close.',
+  },
+  {
+    id: 'sniper',
+    name: 'Longshot',
+    short: 'LONGSHOT',
+    role: 'EXTREME RANGE',
+    damage: 65,
+    rangeM: 1500,
+    fireMs: 1800,
+    color: '#d9a7ff',
+    description: 'Huge damage up to 1.5 km. Slow to reload.',
+  },
+]);
+
+/** @type {Record<string, Blaster>} */
+const blasterIndex = {};
+for (const blaster of BLASTERS) {
+  blasterIndex[blaster.id] = blaster;
+}
+
+export const BLASTER_MAP = Object.freeze(blasterIndex);
+
+/**
+ * @param {unknown} id
+ * @returns {boolean}
+ */
+export function isBlasterId(id) {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(BLASTER_MAP, id);
+}
+
+/**
+ * @param {unknown} id
+ * @returns {Blaster}
+ */
+export function getBlaster(id) {
+  return isBlasterId(id) ? BLASTER_MAP[id] : BLASTER_MAP.pistol;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizeRoomCode(value) {
+  return String(value ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidRoomCode(value) {
+  return typeof value === 'string' && /^[A-Z0-9]{2,8}$/.test(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function sanitizeName(value) {
+  const cleaned = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 16);
+  return cleaned || 'Rookie';
+}
+
+/**
+ * @param {unknown} lat
+ * @param {unknown} lng
+ * @returns {boolean}
+ */
+export function isValidLatLng(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180
+  );
+}
+
+/**
+ * Great-circle distance in meters.
+ * @param {{ lat: number, lng: number }} a
+ * @param {{ lat: number, lng: number }} b
+ * @returns {number}
+ */
+export function haversineMeters(a, b) {
+  const toRad = Math.PI / 180;
+  const earthRadiusM = 6371000;
+  const dLat = (b.lat - a.lat) * toRad;
+  const dLng = (b.lng - a.lng) * toRad;
+  const lat1 = a.lat * toRad;
+  const lat2 = b.lat * toRad;
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * earthRadiusM * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/**
+ * Compass bearing from a to b, in degrees clockwise from north (0..360).
+ * @param {{ lat: number, lng: number }} a
+ * @param {{ lat: number, lng: number }} b
+ * @returns {number}
+ */
+export function bearingDegrees(a, b) {
+  const toRad = Math.PI / 180;
+  const lat1 = a.lat * toRad;
+  const lat2 = b.lat * toRad;
+  const dLng = (b.lng - a.lng) * toRad;
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return normalizeBearing((Math.atan2(y, x) * 180) / Math.PI);
+}
+
+/**
+ * @param {number} deg
+ * @returns {number}
+ */
+export function normalizeBearing(deg) {
+  return ((deg % 360) + 360) % 360;
+}
+
+/**
+ * Shortest signed turn from one bearing to another, in -180..180.
+ * Positive means turn clockwise (right).
+ * @param {number} fromDeg
+ * @param {number} toDeg
+ * @returns {number}
+ */
+export function angleDelta(fromDeg, toDeg) {
+  return ((toDeg - fromDeg + 540) % 360) - 180;
+}
+
+/**
+ * Meters below 1 km, kilometers at or above 1 km.
+ * @param {number | null | undefined} meters
+ * @returns {string}
+ */
+export function formatDistance(meters) {
+  if (typeof meters !== 'number' || !Number.isFinite(meters)) return '—';
+  const rounded = Math.round(meters);
+  if (rounded < 1000) return `${rounded} m`;
+  const km = meters / 1000;
+  return `${km < 9.95 ? km.toFixed(1) : km.toFixed(0)} km`;
+}
+
+/**
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatReload(ms) {
+  const seconds = ms / 1000;
+  if (ms % 1000 === 0) return `${seconds}s`;
+  if (ms % 100 === 0) return `${seconds.toFixed(1)}s`;
+  return `${seconds.toFixed(2)}s`;
+}
