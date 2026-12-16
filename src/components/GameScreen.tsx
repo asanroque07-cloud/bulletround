@@ -40,6 +40,7 @@ import {
   playHurt,
   playKill,
   playPickup,
+  playReload,
   playShot,
   setSoundMuted,
   unlockAudio,
@@ -64,11 +65,13 @@ import {
   CompassIcon,
   CrateIcon,
   CrosshairIcon,
+  EnemyIcon,
   ExitIcon,
   FullscreenExitIcon,
   FullscreenIcon,
   GunIcon,
   PinIcon,
+  RefreshIcon,
   ReticleIcon,
   ScopeIcon,
   ShareIcon,
@@ -168,6 +171,10 @@ const LOOT_LANES = [54, 60, 50, 57];
 const LOADOUT_ANGLE_DEG = 21;
 const LOADOUT_TOP = 58;
 const FEEDBACK_MS = 1350;
+const RADAR_RANGE_M = 120;
+const RADAR_R = 42;
+const KILL_FEED_MS = 5000;
+const KILL_FEED_MAX = 4;
 
 type Sheet = 'blaster' | 'nearby' | null;
 type FeedbackTone = 'hit' | 'kill' | 'miss';
@@ -184,6 +191,14 @@ interface Toast {
   id: number;
   text: string;
   tone: ToastTone;
+}
+
+interface FeedItem {
+  id: number;
+  killer: string;
+  victim: string;
+  blaster: string;
+  tone: 'you' | 'down' | 'them';
 }
 
 interface DropView {
@@ -267,6 +282,10 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const [scoped, setScoped] = useState(false);
   const [cash, setCash] = useState(0);
   const [ammo, setAmmo] = useState(0);
+  const [magAmmo, setMagAmmo] = useState(() => getBlaster(session.blaster).mag);
+  const [reloading, setReloading] = useState(false);
+  const [hitMark, setHitMark] = useState<{ id: number; kind: 'hit' | 'kill' } | null>(null);
+  const [feed, setFeed] = useState<FeedItem[]>([]);
   const [hasScopeLoot, setHasScopeLoot] = useState(false);
   const [bag, setBag] = useState(false);
   const [spawnHeading, setSpawnHeading] = useState<number | null>(null);
@@ -293,6 +312,13 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const pendingRef = useRef<Map<string, number>>(new Map());
   const lastShotAtRef = useRef(0);
   const cooldownTimerRef = useRef<number | null>(null);
+  const magAmmoRef = useRef(magAmmo);
+  magAmmoRef.current = magAmmo;
+  const reloadingRef = useRef(false);
+  const reloadTimerRef = useRef<number | null>(null);
+  const autoReloadTimerRef = useRef<number | null>(null);
+  const feedSeqRef = useRef(0);
+  const feedTimersRef = useRef<number[]>([]);
   const botTimersRef = useRef<Map<string, number>>(new Map());
   const botMotionRef = useRef<Record<string, BotMotion>>(initialBotMotion());
   const soloDropSeq = useRef(0);
@@ -410,6 +436,43 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     cooldownTimerRef.current = window.setTimeout(() => setCooling(false), ms);
   }, []);
 
+  // Kill feed: who downed whom, with the blaster that did it.
+  const pushFeed = useCallback((killer: string, victim: string, blaster: string, tone: FeedItem['tone']) => {
+    const id = feedSeqRef.current + 1;
+    feedSeqRef.current = id;
+    setFeed((current) => [...current, { id, killer, victim, blaster, tone }].slice(-KILL_FEED_MAX));
+    const timer = window.setTimeout(() => {
+      setFeed((current) => current.filter((item) => item.id !== id));
+      feedTimersRef.current = feedTimersRef.current.filter((item) => item !== timer);
+    }, KILL_FEED_MS);
+    feedTimersRef.current.push(timer);
+  }, []);
+
+  // Crosshair pulse plus the X hit marker.
+  const pulseHit = useCallback((kind: 'hit' | 'kill') => {
+    setHitPulse((value) => value + 1);
+    setHitMark((current) => ({ id: (current?.id ?? 0) + 1, kind }));
+  }, []);
+
+  // Load a fresh magazine after a short pause.
+  const startReload = useCallback(() => {
+    const current = getBlaster(blasterIdRef.current);
+    if (reloadingRef.current) return;
+    if (magAmmoRef.current >= current.mag) return;
+    reloadingRef.current = true;
+    setReloading(true);
+    playReload();
+    if (reloadTimerRef.current !== null) window.clearTimeout(reloadTimerRef.current);
+    reloadTimerRef.current = window.setTimeout(() => {
+      reloadTimerRef.current = null;
+      reloadingRef.current = false;
+      setReloading(false);
+      const next = getBlaster(blasterIdRef.current);
+      magAmmoRef.current = next.mag;
+      setMagAmmo(next.mag);
+    }, current.reloadMs);
+  }, []);
+
   const equipBlaster = useCallback((nextId: string) => {
     const nextGun = getBlaster(nextId);
     setBlasterId(nextId);
@@ -439,12 +502,22 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
         showToast(`Picked up $${value} cash`, 'success', 2000);
       } else if (item === 'bullets') {
         setAmmo((current) => current + 1);
+        // The ammo box fills the magazine at once and cancels a reload.
+        if (reloadTimerRef.current !== null) window.clearTimeout(reloadTimerRef.current);
+        if (autoReloadTimerRef.current !== null) window.clearTimeout(autoReloadTimerRef.current);
+        reloadTimerRef.current = null;
+        autoReloadTimerRef.current = null;
+        reloadingRef.current = false;
+        setReloading(false);
+        const ammoGun = getBlaster(blasterIdRef.current);
+        magAmmoRef.current = ammoGun.mag;
+        setMagAmmo(ammoGun.mag);
         lastShotAtRef.current = 0;
         if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
         cooldownTimerRef.current = null;
         setCooling(false);
         playPickup();
-        showToast('Picked up an ammo box — reloaded', 'success', 2200);
+        showToast('Ammo box — magazine full', 'success', 2200);
       } else if (item === 'scope') {
         setHasScopeLoot(true);
         playPickup();
@@ -464,6 +537,10 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       if (feedbackTimer.current !== null) window.clearTimeout(feedbackTimer.current);
       if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
       if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
+      if (reloadTimerRef.current !== null) window.clearTimeout(reloadTimerRef.current);
+      if (autoReloadTimerRef.current !== null) window.clearTimeout(autoReloadTimerRef.current);
+      feedTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+      feedTimersRef.current = [];
       pendingRef.current.forEach((timer) => window.clearTimeout(timer));
       pendingRef.current.clear();
       botTimersRef.current.forEach((timer) => window.clearTimeout(timer));
@@ -486,6 +563,19 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   useEffect(() => {
     if (getBlaster(blasterId).scope <= 0 && !hasScopeLoot) setScoped(false);
   }, [blasterId, hasScopeLoot]);
+
+  // Each blaster comes with a full magazine. Switching cancels any reload.
+  useEffect(() => {
+    if (reloadTimerRef.current !== null) window.clearTimeout(reloadTimerRef.current);
+    if (autoReloadTimerRef.current !== null) window.clearTimeout(autoReloadTimerRef.current);
+    reloadTimerRef.current = null;
+    autoReloadTimerRef.current = null;
+    reloadingRef.current = false;
+    setReloading(false);
+    const next = getBlaster(blasterId);
+    magAmmoRef.current = next.mag;
+    setMagAmmo(next.mag);
+  }, [blasterId]);
 
   // Escape closes an open sheet.
   useEffect(() => {
@@ -585,6 +675,13 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             }),
           );
 
+          pushFeed(
+            msg.shooterId === playerId ? 'You' : msg.shooterName,
+            msg.targetId === playerId ? 'You' : msg.targetName,
+            msg.shooterBlaster,
+            msg.shooterId === playerId ? 'you' : msg.targetId === playerId ? 'down' : 'them',
+          );
+
           if (msg.targetId === playerId) {
             const down = !msg.targetAlive;
             setMe((current) => ({
@@ -608,7 +705,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             );
           } else if (msg.shooterId === playerId) {
             setMe((current) => ({ ...current, score: msg.score }));
-            setHitPulse((value) => value + 1);
+            pulseHit(msg.targetAlive ? 'hit' : 'kill');
             const shotGun = getBlaster(msg.shooterBlaster);
             if (msg.targetAlive) {
               playHit();
@@ -633,7 +730,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             pendingRef.current.delete(msg.shotId);
           }
           if (msg.reason === 'cooldown') {
-            showToast('Reloading — wait a moment', 'info', 1000);
+            showToast('Wait a moment — gun is not ready', 'info', 1000);
           } else if (msg.reason === 'out_of_range') {
             showFeedback(
               'miss',
@@ -832,6 +929,8 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     equipBlaster,
     kickScene,
     applyLoot,
+    pushFeed,
+    pulseHit,
   ]);
 
   // Share live position with the room.
@@ -1107,6 +1206,35 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
     return { x: Math.min(90, Math.max(10, rawX)), top: LOADOUT_TOP };
   }, [viewFov, loadout.side]);
 
+  // Small radar: shows targets only (never loot), turned so forward is up.
+  const radar = useMemo(() => {
+    const dots: { id: string; x: number; y: number; alive: boolean; inReach: boolean; edge: boolean }[] = [];
+    for (const target of targets) {
+      if (target.bearing === null || target.distanceM === null) continue;
+      const rel = angleDelta(viewHeading, target.bearing);
+      const rad = (rel * Math.PI) / 180;
+      const r = (Math.min(target.distanceM, RADAR_RANGE_M) / RADAR_RANGE_M) * RADAR_R;
+      dots.push({
+        id: target.id,
+        x: 50 + Math.sin(rad) * r,
+        y: 50 - Math.cos(rad) * r,
+        alive: target.alive,
+        inReach: target.alive && target.distanceM <= gun.rangeM + GPS_TOLERANCE_M,
+        edge: target.distanceM > RADAR_RANGE_M,
+      });
+    }
+    const northRel = (angleDelta(viewHeading, 0) * Math.PI) / 180;
+    const half = (viewFov / 2) * (Math.PI / 180);
+    const leftX = 50 - Math.sin(half) * RADAR_R;
+    const rightX = 50 + Math.sin(half) * RADAR_R;
+    const topY = 50 - Math.cos(half) * RADAR_R;
+    return {
+      dots,
+      north: { x: 50 + Math.sin(northRel) * RADAR_R, y: 50 - Math.cos(northRel) * RADAR_R },
+      cone: `M50 50 L${leftX.toFixed(2)} ${topY.toFixed(2)} A${RADAR_R} ${RADAR_R} 0 0 1 ${rightX.toFixed(2)} ${topY.toFixed(2)} Z`,
+    };
+  }, [targets, viewHeading, viewFov, gun.rangeM]);
+
   const rangeLimit = gun.rangeM + GPS_TOLERANCE_M;
 
   const aimTarget = useMemo(() => {
@@ -1310,11 +1438,29 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return;
     }
 
+    if (reloadingRef.current) return;
+    if (magAmmoRef.current <= 0) {
+      startReload();
+      return;
+    }
+
     const now = Date.now();
     if (now - lastShotAtRef.current < shotGun.fireMs) {
       playDry();
-      showToast('Reloading…', 'info', 900);
+      showToast('Wait a moment…', 'info', 900);
       return;
+    }
+
+    // Use one round. When the magazine is empty, reload after the shot cooldown.
+    const left = Math.max(0, magAmmoRef.current - 1);
+    magAmmoRef.current = left;
+    setMagAmmo(left);
+    if (left <= 0) {
+      if (autoReloadTimerRef.current !== null) window.clearTimeout(autoReloadTimerRef.current);
+      autoReloadTimerRef.current = window.setTimeout(() => {
+        autoReloadTimerRef.current = null;
+        if (magAmmoRef.current <= 0) startReload();
+      }, shotGun.fireMs + 80);
     }
 
     if (!isMulti) {
@@ -1354,7 +1500,8 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           },
         ]);
         playKill();
-        setHitPulse((value) => value + 1);
+        pulseHit('kill');
+        pushFeed('You', target.name, shotGun.id, 'you');
         showFeedback('kill', `DOWNED ${target.name}`, `+1 point · ${formatDistance(distance)}`);
       } else {
         setBotStats((current) => ({
@@ -1362,7 +1509,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           [target.id]: { ...current[target.id], hp: nextHp },
         }));
         playHit();
-        setHitPulse((value) => value + 1);
+        pulseHit('hit');
         showFeedback('hit', `HIT −${shotGun.damage}`, `${target.name} · ${formatDistance(distance)}`);
       }
       return;
@@ -1396,9 +1543,17 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
       return;
     }
     const shotGun = getBlaster(blasterId);
+    if (reloadingRef.current) {
+      showToast('Reloading…', 'info', 800);
+      return;
+    }
+    if (magAmmoRef.current <= 0) {
+      startReload();
+      return;
+    }
     if (Date.now() - lastShotAtRef.current < shotGun.fireMs) {
       playDry();
-      showToast('Reloading…', 'info', 900);
+      showToast('Wait a moment…', 'info', 900);
       return;
     }
     if (aimTarget) {
@@ -1493,6 +1648,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
   const showEmptyRoom = isMulti && conn === 'online' && players.length === 0 && me.alive && !sheet;
   const showViewHint = hasAliveTarget && !hasAliveInView && !toast && !sheet && me.alive;
   const hpClass = me.hp <= 25 ? 'critical' : me.hp <= 55 ? 'low' : '';
+  const fireLabel = reloading ? 'RELOAD' : magAmmo <= 0 ? 'RELOAD' : 'FIRE';
   const connectionDot = !isMulti ? 'practice' : conn === 'online' ? 'on' : 'warn';
   const connectionText = !isMulti
     ? ''
@@ -1536,7 +1692,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
               <button
                 key={target.id}
                 type="button"
-                className={`marker ${inReach ? 'in' : 'out'} ${target.alive ? '' : 'down'}`}
+                className={`marker enemy-marker ${inReach ? 'in' : 'out'} ${target.alive ? '' : 'down'}`}
                 style={{ left: `${x}%`, top: `${top}%` }}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={() => fireAt(target)}
@@ -1544,8 +1700,8 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                   target.alive ? (inReach ? 'in range' : 'out of range') : 'down'
                 }. Tap to shoot.`}
               >
-                <span className="marker-reticle">
-                  <ReticleIcon />
+                <span className="marker-reticle enemy-figure">
+                  <EnemyIcon />
                 </span>
                 <span className="marker-name">{target.name}</span>
                 <span className="marker-dist">
@@ -1652,6 +1808,15 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           </div>
         )}
 
+        {me.alive && hitMark && (
+          <div key={hitMark.id} className={`hit-marker ${hitMark.kind}`} aria-hidden="true">
+            <span className="hm-tick t1" />
+            <span className="hm-tick t2" />
+            <span className="hm-tick t3" />
+            <span className="hm-tick t4" />
+          </div>
+        )}
+
         {me.alive && scoped && scopeZoom > 0 && (
           <div className="scope-overlay" aria-hidden="true">
             <span className="scope-line h" />
@@ -1731,7 +1896,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
             <div className="score-chip">
               <StarIcon />
               <strong>{me.score}</strong>
-              <span>SCORE</span>
+              <span>KILLS</span>
             </div>
 
             <div className="score-chip cash-chip">
@@ -1773,6 +1938,46 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           )}
           {hudNote && <div className="camera-note">{hudNote}</div>}
         </div>
+
+        <div className="hud-floats">
+          <div className="radar" aria-hidden="true">
+            <svg viewBox="0 0 100 100">
+              <circle cx="50" cy="50" r="47" className="radar-bg" />
+              <circle cx="50" cy="50" r="42" className="radar-ring" />
+              <circle cx="50" cy="50" r="21" className="radar-ring faint" />
+              <path d="M50 8V92M8 50H92" className="radar-cross" />
+              <path d={radar.cone} className="radar-cone" />
+              <text x={radar.north.x} y={radar.north.y + 3} textAnchor="middle" className="radar-north">
+                N
+              </text>
+              {radar.dots.map((dot) => (
+                <circle
+                  key={dot.id}
+                  cx={dot.x}
+                  cy={dot.y}
+                  r={dot.inReach ? 4.2 : 3.2}
+                  className={`radar-dot ${dot.alive ? (dot.inReach ? 'enemy in' : 'enemy') : 'down'}${
+                    dot.edge ? ' edge' : ''
+                  }`}
+                />
+              ))}
+              <path d="M50 43.5 55.5 55.5 50 53 44.5 55.5Z" className="radar-me" />
+            </svg>
+            <span className="radar-label">RADAR</span>
+          </div>
+
+          {feed.length > 0 && (
+            <div className="kill-feed" role="status">
+              {feed.map((item) => (
+                <div key={item.id} className={`kill-row ${item.tone}`}>
+                  <span className="kill-name">{item.killer}</span>
+                  <GunIcon className="kill-gun" style={{ color: getBlaster(item.blaster).color }} />
+                  <span className="kill-name">{item.victim}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </header>
 
       {feedback && (
@@ -1804,28 +2009,48 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
           </button>
 
           <div className="fire-wrap">
-            {scopeZoom > 0 && me.alive && (
+            <div className="fire-top">
+              {scopeZoom > 0 && me.alive && (
+                <button
+                  type="button"
+                  className={`scope-btn ${scoped ? 'on' : ''}`}
+                  onClick={toggleScope}
+                  aria-pressed={scoped}
+                  aria-label={scoped ? 'Turn scope off' : `Look through scope, zoom ${scopeZoom} times`}
+                >
+                  <ScopeIcon />
+                  {scoped ? `×${scopeZoom}` : 'SCOPE'}
+                </button>
+              )}
+              <span
+                className={`ammo-pill ${magAmmo <= 0 ? 'empty' : ''} ${reloading ? 'reloading' : ''}`}
+                aria-label={`${magAmmo} of ${gun.mag} rounds left`}
+              >
+                <AmmoIcon />
+                <b>{reloading ? '…' : magAmmo}</b>
+                <span>/{gun.mag}</span>
+              </span>
               <button
                 type="button"
-                className={`scope-btn ${scoped ? 'on' : ''}`}
-                onClick={toggleScope}
-                aria-pressed={scoped}
-                aria-label={scoped ? 'Turn scope off' : `Look through scope, zoom ${scopeZoom} times`}
+                className={`reload-btn ${reloading ? 'on' : ''}`}
+                onClick={startReload}
+                disabled={reloading || magAmmo >= gun.mag}
+                aria-label={reloading ? 'Reloading' : 'Reload magazine'}
               >
-                <ScopeIcon />
-                {scoped ? `×${scopeZoom}` : 'SCOPE'}
+                <RefreshIcon />
+                {reloading ? '…' : 'RELOAD'}
               </button>
-            )}
+            </div>
             <button
               type="button"
               ref={fireBtnRef}
-              className={`fire-btn ${cooling ? 'cooling' : ''}`}
+              className={`fire-btn ${cooling || reloading ? 'cooling' : ''}`}
               onClick={onFire}
               aria-label={`Fire ${gun.name}`}
-              aria-disabled={cooling || !me.alive}
+              aria-disabled={cooling || reloading || !me.alive}
             >
               <ReticleIcon className="fire-icon" />
-              <span className="fire-label">{cooling ? 'RELOAD' : 'FIRE'}</span>
+              <span className="fire-label">{fireLabel}</span>
             </button>
           </div>
 
@@ -1882,7 +2107,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                     <CashIcon /> CASH ${cash}
                   </span>
                   <span className="inv-chip">
-                    <AmmoIcon /> AMMO ×{ammo}
+                    <AmmoIcon /> AMMO BOX ×{ammo}
                   </span>
                   <span className={`inv-chip ${scopeZoom > 0 ? 'on' : ''}`}>
                     <ScopeIcon /> {scopeZoom > 0 ? `SCOPE ×${scopeZoom}` : 'NO SCOPE'}
@@ -1970,7 +2195,7 @@ export function GameScreen({ session, onExit }: GameScreenProps) {
                     <CashIcon /> CASH ${cash}
                   </span>
                   <span className="inv-chip">
-                    <AmmoIcon /> AMMO ×{ammo}
+                    <AmmoIcon /> AMMO BOX ×{ammo}
                   </span>
                   <span className={`inv-chip ${scopeZoom > 0 ? 'on' : ''}`}>
                     <ScopeIcon /> {scopeZoom > 0 ? `SCOPE ×${scopeZoom}` : 'NO SCOPE'}

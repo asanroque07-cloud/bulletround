@@ -12,6 +12,8 @@
  * @property {number} damage
  * @property {number} rangeM
  * @property {number} fireMs
+ * @property {number} mag Rounds in one magazine.
+ * @property {number} reloadMs Time to load a fresh magazine.
  * @property {number} scope Zoom factor. 0 means the blaster has no scope.
  * @property {string} color
  * @property {string} description
@@ -67,6 +69,8 @@ export const BLASTERS = Object.freeze([
     damage: 20,
     rangeM: 40,
     fireMs: 550,
+    mag: 12,
+    reloadMs: 900,
     scope: 0,
     color: '#c8ff3d',
     description: 'Steady shots for close and mid range. A good first pick.',
@@ -79,6 +83,8 @@ export const BLASTERS = Object.freeze([
     damage: 9,
     rangeM: 30,
     fireMs: 140,
+    mag: 30,
+    reloadMs: 1200,
     scope: 0,
     color: '#48e5ff',
     description: 'Small hits, very fast fire. Hold your aim on the target.',
@@ -91,6 +97,8 @@ export const BLASTERS = Object.freeze([
     damage: 30,
     rangeM: 150,
     fireMs: 850,
+    mag: 20,
+    reloadMs: 1300,
     scope: 2,
     color: '#ffb347',
     description: 'Strong hits. Reaches across a street or a field.',
@@ -103,6 +111,8 @@ export const BLASTERS = Object.freeze([
     damage: 48,
     rangeM: 20,
     fireMs: 1300,
+    mag: 6,
+    reloadMs: 1500,
     scope: 0,
     color: '#ff7d6b',
     description: 'Heavy damage. Works only when the target is close.',
@@ -115,6 +125,8 @@ export const BLASTERS = Object.freeze([
     damage: 65,
     rangeM: 1500,
     fireMs: 1800,
+    mag: 5,
+    reloadMs: 1800,
     scope: 4,
     color: '#d9a7ff',
     description: 'Huge damage up to 1.5 km. Slow to reload.',

@@ -41,6 +41,26 @@ export function ReticleIcon(props: IconProps) {
   );
 }
 
+/** Upright enemy figure shown in the camera view instead of a reticle card. */
+export function EnemyIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 64 96" fill="currentColor" aria-hidden="true" {...props}>
+      <path d="M24 13c0-6 3.5-10 8-10s8 4 8 10v3c0 5-3.5 9-8 9s-8-4-8-9v-3Z" />
+      <rect x="21" y="10" width="22" height="4" rx="2" />
+      <rect x="27" y="15" width="10" height="3.2" rx="1.6" fill="#071006" opacity="0.8" />
+      <rect x="29" y="24" width="6" height="4" />
+      <path d="M19 32c0-3 2.5-5.5 6-5.5h14c3.5 0 6 2.5 6 5.5l2 20c0 3-2.5 5.5-6 5.5H23c-3.5 0-6-2.5-6-5.5l2-20Z" />
+      <path d="M14 31c-3 1-5 4-5 8l2 15c.3 2 2 3.5 4 3.5h3l-.5-7 1-16-4.5-3.5Z" />
+      <path d="M50 31c3 1 5 4 5 8l-2 15c-.3 2-2 3.5-4 3.5h-3l.5-7-1-16 4.5-3.5Z" />
+      <path d="M6 49h36l8-6 4 1-4 6-2 5h-6l1-4H6v-2Z" fill="#0b1412" opacity="0.85" />
+      <path d="M23 56h8l1 18-2 16h-8l-1-16 2-18Z" />
+      <path d="M33 56h8l2 18-1 16h-8l-2-16 1-18Z" />
+      <path d="M21 86h10l1 6H20l1-6Z" />
+      <path d="M33 86h10l2 6H33l0-6Z" />
+    </svg>
+  );
+}
+
 export function CrosshairIcon(props: IconProps) {
   return (
     <Icon {...props}>

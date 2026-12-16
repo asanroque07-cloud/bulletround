@@ -282,6 +282,17 @@ export function playCash(): void {
   tone(c, { type: 'triangle', from: 1760, to: 2340, duration: 0.12, gain: 0.24, delay: 0.07 });
 }
 
+export function playReload(): void {
+  if (isMuted()) return;
+  const c = getCtx();
+  if (!c) return;
+  // Magazine out, fresh magazine in.
+  tone(c, { type: 'square', from: 250, to: 150, duration: 0.045, gain: 0.16 });
+  noise(c, { duration: 0.04, gain: 0.1, from: 2600, to: 700, delay: 0.02 });
+  tone(c, { type: 'square', from: 170, to: 320, duration: 0.05, gain: 0.18, delay: 0.14 });
+  noise(c, { duration: 0.05, gain: 0.12, from: 3200, to: 900, delay: 0.22 });
+}
+
 export function playDry(): void {
   if (isMuted()) return;
   const c = getCtx();

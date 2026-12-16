@@ -31,6 +31,10 @@ shows on their phone in real time.
   expire after 90 seconds and new ones appear.
 - **Loadout crate** - a small LOADOUT crate floats near you, about 4 to 8 feet away, in practice
   and in rooms. Tap it to open the armory and pick a blaster.
+- **Shooter HUD** - enemies show as upright figures in the camera view: red when in reach, grey
+  when out of reach. Each blaster has a magazine (the ammo pill shows rounds left). Tap **RELOAD**
+  or **FIRE** when empty to load a new magazine. Hits flash an X on the crosshair, a kill feed sits
+  at the top right, and a small radar at the top left shows enemies and your view cone.
 - **Practice solo** - five simulated targets that walk around, so their distance and direction keep
   changing. One phone can play without GPS.
 
